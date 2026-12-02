@@ -230,9 +230,11 @@ internal fun SaveField(label: String, saved: String, identity: String, enabled: 
 internal fun AutoSaveInput(model: CheckinViewModel, field: DraftField, saved: String, placeholder: String,
     modifier: Modifier = Modifier, enabled: Boolean = true, numeric: Boolean = false, singleLine: Boolean = true,
     textAlign: TextAlign = TextAlign.Start, integer: Boolean = false) {
+    val focus = LocalFocusManager.current
     DisposableEffect(model, field) { onDispose { model.flushDraft(field) } }
     WebInput(model.draftValue(field, saved), { model.updateDraft(field, it) }, placeholder, modifier,
-        enabled, numeric, singleLine, minHeight = if (singleLine) 44.dp else 70.dp, textAlign = textAlign, integer = integer)
+        enabled, numeric, singleLine, minHeight = if (singleLine) 44.dp else 70.dp, textAlign = textAlign, integer = integer,
+        onDone = if (singleLine) { { model.flushDraft(field); focus.clearFocus() } } else null)
 }
 
 @Composable

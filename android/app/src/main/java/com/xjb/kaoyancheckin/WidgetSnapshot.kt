@@ -24,7 +24,7 @@ internal fun widgetSnapshot(plan: StudyPlan, state: JSONObject, today: String): 
     val beforePlan = today < plan.start
     return WidgetSnapshot(
         today, ordered.map { WidgetTask(it.id, it.label, plan.isDone(record, it.id), !flexible && it.id in minimumIds) },
-        plan.minCount(today, state), if (flexible) 1 else 2,
+        plan.minCount(today, state), plan.minRequired(today, state),
         plan.satisfied(today, state), plan.streak(state, today), beforePlan,
         if (beforePlan) ChronoUnit.DAYS.between(LocalDate.parse(today), LocalDate.parse(plan.start)) else null,
         all.count { plan.isDone(record, it.id) }, all.size,

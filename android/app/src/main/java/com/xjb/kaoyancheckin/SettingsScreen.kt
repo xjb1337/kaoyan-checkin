@@ -113,8 +113,18 @@ internal fun SettingsScreen(model: CheckinViewModel, updates: UpdateViewModel, a
                         model.edit { it.obj("settings").put("exam", date) }
                     }
                 }, value.year, value.monthValue - 1, value.dayOfMonth)
-                dialog.datePicker.minDate = LocalDate.parse(model.plan.start).atStartOfDay(CheckinCore.shanghai).toInstant().toEpochMilli()
-                dialog.datePicker.maxDate = LocalDate.parse("2028-08-31").atStartOfDay(CheckinCore.shanghai).toInstant().toEpochMilli()
+                val startDate = LocalDate.parse(model.plan.start)
+                val minCal = java.util.Calendar.getInstance().apply {
+                    clear()
+                    set(startDate.year, startDate.monthValue - 1, startDate.dayOfMonth, 0, 0, 0)
+                }
+                val maxCal = java.util.Calendar.getInstance().apply {
+                    clear()
+                    set(2028, java.util.Calendar.AUGUST, 31, 23, 59, 59)
+                    set(java.util.Calendar.MILLISECOND, 999)
+                }
+                dialog.datePicker.minDate = minCal.timeInMillis
+                dialog.datePicker.maxDate = maxCal.timeInMillis
                 dialog.show()
                 }, contentAlignment = Alignment.Center) { CalendarIcon() }
             }) { date ->

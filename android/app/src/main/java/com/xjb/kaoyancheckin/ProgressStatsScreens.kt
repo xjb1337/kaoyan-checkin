@@ -415,7 +415,8 @@ internal fun showDatePicker(context: Context, defaultDate: String, maxDate: Stri
     if (limit != null) {
         val maximum = Calendar.getInstance().apply {
             clear()
-            set(limit.year, limit.monthValue - 1, limit.dayOfMonth)
+            set(limit.year, limit.monthValue - 1, limit.dayOfMonth, 23, 59, 59)
+            set(Calendar.MILLISECOND, 999)
         }
         dialog.datePicker.maxDate = maximum.timeInMillis
     }
@@ -653,9 +654,10 @@ internal fun StatsScreen(model: CheckinViewModel) {
     Section("数据健康") {
         val lastBackup = state.optLong("bk")
         val daysAgo = if (lastBackup > 0L) {
-            (System.currentTimeMillis() - lastBackup).coerceAtLeast(0L) / 86_400_000L
+            val backupDate = java.time.Instant.ofEpochMilli(lastBackup).atZone(CheckinCore.shanghai).toLocalDate()
+            java.time.temporal.ChronoUnit.DAYS.between(backupDate, LocalDate.parse(model.today)).coerceAtLeast(0L)
         } else null
-        val needsBackup = daysAgo != null && daysAgo >= state.obj("settings").optInt("backupDays", 7)
+        val needsBackup = daysAgo != null && CheckinCore.needsBackup(state, System.currentTimeMillis())
         val backupLabel = when {
             daysAgo == null -> "从未备份"
             daysAgo == 0L -> "今天"

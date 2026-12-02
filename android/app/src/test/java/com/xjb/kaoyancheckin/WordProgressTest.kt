@@ -88,7 +88,7 @@ class WordProgressTest {
         }
         patchDraft(state, DraftField.Words(date, "r"), "50", date, 2)
         assertTrue(CheckinCore.hasData(state))
-        patchDraft(state, field, "10", date, 3)
+        patchDraft(state, field, " 10 ", date, 3)
         assertEquals(WordProgress(1310, 5500, 10, 50), wordProgress(state, date))
         patchDraft(state, field, "", date, 4)
         assertEquals(0, state.obj("days").obj(date).obj("w").getInt("n"))

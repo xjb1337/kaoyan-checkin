@@ -456,8 +456,19 @@ class ProgressForecastTest {
             date("2026-12-10"),
         ) as SubjectForecast.Estimated
 
+        val backfilledFirstWithSameDayChecks = forecastSubject(
+            subject(),
+            subjectState(
+                done = 3,
+                first = "2026-11-01",
+                dates = mapOf(0 to "2026-11-20", 1 to "2026-11-20", 2 to "2026-11-20"),
+            ),
+            date("2026-12-10"),
+        ) as SubjectForecast.Estimated
+
         assertEquals(SubjectPace.AVERAGE, tooFew.pace)
         assertEquals(SubjectPace.AVERAGE, tooShort.pace)
+        assertEquals(SubjectPace.AVERAGE, backfilledFirstWithSameDayChecks.pace)
     }
 
     @Test

@@ -87,7 +87,7 @@ internal fun TodayScreen(model: CheckinViewModel, openStudyPlan: () -> Unit, ope
         if (it <= model.today) model.selected = it
     }
     if (model.today < model.plan.start) Banner("🎯 开营 ${shortDate(model.plan.start)} · 还有 ${daysBetween(model.today, model.plan.start)} 天", "info")
-    val maximum = if (phase.optInt("fs") == 1) 1 else 2
+    val maximum = remember(model.plan, state, date) { model.plan.minRequired(date, state) }
     val met = remember(model.plan, state, date, today) { model.plan.satisfied(date, state) }
     val past = date < model.today
     val minDone = remember(model.plan, state, date) { model.plan.minCount(date, state) }
@@ -239,6 +239,7 @@ internal fun TodayScreen(model: CheckinViewModel, openStudyPlan: () -> Unit, ope
                 Text(subject, Modifier.weight(1f), fontSize = 14.sp, color = webColors.text)
                 if (isCustomSubject && current == 0.0) {
                     WebButton("✕", {
+                        model.clearDraft(DraftField.Hours(date, subject))
                         model.editDay(date) { day -> day.obj("sh").remove(subject) }
                     }, enabled = enabled, accessibilityLabel = "删除科目$subject")
                 }
@@ -504,10 +505,18 @@ internal fun WeekScreen(model: CheckinViewModel) {
                     model.plan.chapterDone(subject, model.state)
                 } else {
                     val key = subject.getString("k")
+                    val totalChapters = subject.arr("ch").length()
                     val flags = model.state.obj("ch").arr(key)
                     val dates = model.state.obj("cd").optJSONObject(key)
-                    (0 until subject.arr("ch").length()).count { idx ->
+                    val datedCount = (0 until totalChapters).count { idx ->
                         flags.optBoolean(idx) && dates?.optString(idx.toString())?.let { it.isNotEmpty() && it <= weekEnd } == true
+                    }
+                    val completedDate = model.state.obj("ce").optString(key)
+                    if (datedCount == 0 && totalChapters > 0 && model.plan.chapterDone(subject, model.state) == totalChapters &&
+                        completedDate.isNotEmpty() && completedDate <= weekEnd) {
+                        totalChapters
+                    } else {
+                        datedCount
                     }
                 }
                 if (count == 0) null else "${subject.getString("name")} $count/${subject.arr("ch").length()}章"
