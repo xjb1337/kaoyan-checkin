@@ -16,6 +16,8 @@ class CheckinApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         nightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        runCatching { CheckinNotifications.ensureChannels(this) }
+        runCatching { ReminderScheduler.rescheduleAll(this) }
         runCatching {
             val filter = IntentFilter(Intent.ACTION_DATE_CHANGED)
             ContextCompat.registerReceiver(this, WidgetClockReceiver(), filter, ContextCompat.RECEIVER_EXPORTED)

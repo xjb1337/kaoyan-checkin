@@ -2,15 +2,21 @@ package com.xjb.kaoyancheckin
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -29,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xjb.kaoyancheckin.ui.theme.webColors
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import kotlin.math.roundToInt
 
@@ -63,7 +70,12 @@ internal fun weekStats(plan: StudyPlan, state: JSONObject, today: String, week: 
 
 // Web vToday: .daynav, backup reminder, .minline, task list, hours, review and stage details.
 @Composable
-internal fun TodayScreen(model: CheckinViewModel, openStudyPlan: () -> Unit, openForecast: () -> Unit) {
+internal fun TodayScreen(
+    model: CheckinViewModel,
+    timer: FocusTimerViewModel,
+    openStudyPlan: () -> Unit,
+    openForecast: () -> Unit,
+) {
     val state = model.state
     val date = model.selected
     val today = model.today
@@ -230,6 +242,8 @@ internal fun TodayScreen(model: CheckinViewModel, openStudyPlan: () -> Unit, ope
         Spacer(Modifier.height(12.dp))
         val defaultSubjects = remember { listOf("西综", "英语", "政治", "其他") }
         val subjects = remember(record) { (defaultSubjects + record.obj("sh").namesList()).distinct() }
+        FocusTimerPanel(model, timer, subjects, date, isToday, enabled)
+        Spacer(Modifier.height(10.dp))
         subjects.forEach { subject ->
             val current = record.obj("sh").optDouble(subject, 0.0)
             val isCustomSubject = subject !in defaultSubjects
@@ -322,6 +336,188 @@ internal fun TodayScreen(model: CheckinViewModel, openStudyPlan: () -> Unit, ope
             }
         }
     }
+    FocusTimerConfirmDialog(model, timer)
+}
+
+@Composable
+private fun FocusTimerPanel(
+    model: CheckinViewModel,
+    timer: FocusTimerViewModel,
+    subjects: List<String>,
+    date: String,
+    isToday: Boolean,
+    enabled: Boolean,
+) {
+    val c = webColors
+    val timerState = timer.state
+    if (!timerState.active && (!isToday || !enabled)) return
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(timerState.isRunning, timerState.sessionId) {
+        if (!timerState.isRunning) return@LaunchedEffect
+        while (true) {
+            tick++
+            delay(500L)
+        }
+    }
+    val nowElapsed = remember(tick, timerState) { SystemClock.elapsedRealtime() }
+    val nowWall = remember(tick, timerState) { System.currentTimeMillis() }
+    val shape = RoundedCornerShape(12.dp)
+    if (timerState.active) {
+        val complete = timerState.isCountdownComplete(nowElapsed, nowWall)
+        val display = timerState.displayMillis(nowElapsed, nowWall)
+        val modeLabel = if (timerState.mode == TimerMode.COUNTDOWN) "${timerState.targetMinutes} 分钟" else "正计时"
+        Column(
+            Modifier.fillMaxWidth().clip(shape).background(c.bg)
+                .border(1.dp, if (complete) c.green else if (timerState.isRunning) c.accent else c.line, shape)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip(timerState.subject, c.accent, c.chipBlue)
+                Chip(modeLabel, c.sub, c.card)
+                if (complete) Chip("已完成", c.green, c.chipGreen)
+                else if (!timerState.isRunning) Chip("已暂停", c.orange, c.chipOrange)
+                if (timerState.startDate.isNotEmpty() && timerState.startDate != date) {
+                    Chip(shortDate(timerState.startDate), c.sub, c.card)
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    formatTimerClock(display),
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (complete) c.green else c.text,
+                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!complete) {
+                    WebButton(
+                        if (timerState.isRunning) "暂停" else "继续",
+                        { if (timerState.isRunning) timer.pause() else timer.resume() },
+                        Modifier.weight(1f),
+                        primary = !timerState.isRunning,
+                    )
+                }
+                WebButton(
+                    if (complete) "计入时长" else "结束并计入",
+                    {
+                        timer.finish(
+                            onCommit = { startDate, subject, addedHours, minutes ->
+                                model.recordTimerHours(startDate, subject, addedHours, minutes)
+                            },
+                            onTooShort = { model.notify("不足 1 分钟，未计入时长") },
+                        )
+                    },
+                    Modifier.weight(1f),
+                    enabled = model.loadError.isEmpty(),
+                    primary = complete,
+                )
+                WebButton("放弃", { timer.discard() }, danger = true)
+            }
+        }
+    } else {
+        val selectedSubject = if (timerState.subject in subjects) timerState.subject else subjects.firstOrNull() ?: "西综"
+        Column(
+            Modifier.fillMaxWidth().clip(shape).background(c.bg).border(1.dp, c.line, shape).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TimerPill("正计时", timerState.mode == TimerMode.STOPWATCH) {
+                    timer.selectMode(TimerMode.STOPWATCH)
+                }
+                COUNTDOWN_PRESETS.forEach { minutes ->
+                    TimerPill("${minutes}m", timerState.mode == TimerMode.COUNTDOWN && timerState.targetMinutes == minutes) {
+                        timer.selectMode(TimerMode.COUNTDOWN, minutes)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    subjects.forEach { subject ->
+                        TimerPill(subject, selectedSubject == subject) { timer.selectSubject(subject) }
+                    }
+                }
+                WebButton("开始计时", { timer.start(model.today, selectedSubject) }, primary = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TimerPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = webColors
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        Modifier.heightIn(min = 34.dp).clip(shape)
+            .background(if (selected) c.chipBlue else c.card)
+            .border(1.dp, if (selected) c.accent else c.line, shape)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) c.accent else c.sub,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun FocusTimerConfirmDialog(model: CheckinViewModel, timer: FocusTimerViewModel) {
+    val pending = timer.pendingConfirm ?: return
+    var minutesInput by remember(pending) { mutableStateOf(pending.suggestedMinutes.toString()) }
+    val parsed = minutesInput.trim().toIntOrNull()
+    val valid = parsed != null && parsed in 1..(24 * 60)
+    AlertDialog(
+        onDismissRequest = { timer.dismissConfirm() },
+        title = { Text("确认计时时长") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(pending.reason, color = webColors.sub, fontSize = 13.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Chip(pending.subject, webColors.accent, webColors.chipBlue)
+                    Chip(pending.startDate, webColors.sub, webColors.bg)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    WebInput(
+                        minutesInput,
+                        { minutesInput = it },
+                        "分钟",
+                        Modifier.weight(1f),
+                        integer = true,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text("分钟", color = webColors.sub, fontSize = 14.sp)
+                }
+                if (minutesInput.isNotBlank() && !valid) {
+                    Text("请输入 1–1440 的整数", color = webColors.red, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = {
+                    parsed?.let { mins ->
+                        timer.confirmCommit(mins) { startDate, subject, addedHours, committedMins ->
+                            model.recordTimerHours(startDate, subject, addedHours, committedMins)
+                        }
+                    }
+                },
+            ) { Text("计入时长") }
+        },
+        dismissButton = { TextButton(onClick = { timer.dismissConfirm() }) { Text("取消") } },
+    )
 }
 
 @Composable
