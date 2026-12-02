@@ -340,7 +340,7 @@ internal fun forecastSubject(subject: JSONObject, state: JSONObject, today: Loca
         val earliestDated = datedChapters.minOf { it.second }
         val earliest = if (cfDate != null) minOf(cfDate, earliestDated) else earliestDated
         val latest = datedChapters.maxOf { it.second }
-        if (ChronoUnit.DAYS.between(earliest, latest) >= MIN_DATED_CHAPTER_SPAN_DAYS) {
+        if (ChronoUnit.DAYS.between(earliestDated, latest) >= MIN_DATED_CHAPTER_SPAN_DAYS) {
             val windowStart = maxOf(today.minusDays(RECENT_CHAPTER_WINDOW_DAYS - 1), earliest)
             val windowDays = ChronoUnit.DAYS.between(windowStart, today) + 1
             val recentDone = datedChapters.count { !it.second.isBefore(windowStart) }

@@ -162,6 +162,7 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
             val changed = repository.update(allowRecovery, block)
             if (changed) {
                 if (allowRecovery) { recoveryRaw = null; loadError = ""; pendingRaw = null; preview = null }
+                reload()
                 runCatching { CheckinWidget.refreshAll(getApplication()) }
                 success?.let(::notify)
             } else noChange?.let(::notify)
@@ -177,6 +178,7 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
     internal fun draftValue(field: DraftField, saved: String): String = drafts.value(field, saved)
     internal fun updateDraft(field: DraftField, value: String) = drafts.update(field, value)
     internal fun flushDraft(field: DraftField) = drafts.flush(field)
+    internal fun clearDraft(field: DraftField) = drafts.clear(field)
     fun flushDrafts() = drafts.flushAll()
 
     fun edit(block: (JSONObject) -> Unit) {
@@ -276,8 +278,16 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun adjustWords(date: String, field: String, delta: Int) {
-        flushDraft(DraftField.Words(date, field))
-        editDay(date) { day ->
+        val previousToday = today
+        val selectedWasToday = selected == previousToday
+        val current = currentDay()
+        val target = resolveWriteDate(date, previousToday, current, selected, selectedWasToday)
+        val flushed = flushDraft(DraftField.Words(date, field))
+        if (target != date && flushed != null) {
+            notify("日期已切换，请确认后再操作")
+            return
+        }
+        editDay(target) { day ->
             val w = day.obj("w")
             w.put(field, (w.optInt(field, 0) + delta).coerceIn(0, 2000))
             day.put("w", w)
@@ -290,8 +300,16 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun adjustHours(date: String, subject: String, delta: Double) {
-        flushDraft(DraftField.Hours(date, subject))
-        editDay(date) { day ->
+        val previousToday = today
+        val selectedWasToday = selected == previousToday
+        val current = currentDay()
+        val target = resolveWriteDate(date, previousToday, current, selected, selectedWasToday)
+        val flushed = flushDraft(DraftField.Hours(date, subject))
+        if (target != date && flushed != null) {
+            notify("日期已切换，请确认后再操作")
+            return
+        }
+        editDay(target) { day ->
             val value = (day.obj("sh").optDouble(subject, 0.0) + delta).coerceAtLeast(0.0)
             val updated = CheckinCore.setHours(day, subject, value)
             day.put("h", updated.get("h")).put("sh", updated.get("sh"))
@@ -311,11 +329,13 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
 
     fun import(mode: String) {
         val raw = pendingRaw ?: return
+        drafts.clearAll()
         change("恢复成功，原记录已留本机副本", true) { CheckinCore.importBackup(it, raw, mode, recoveryRaw = recoveryRaw) }
     }
 
     fun restorePrevious() {
         val damagedDocument = recoveryRaw
+        drafts.clearAll()
         change("已恢复上次导入前的记录", allowRecovery = true, noChange = "还没有导入前副本") { current ->
             val raw = current.optString("_recovery", "").ifEmpty {
                 runCatching { JSONObject(damagedDocument ?: "{}").optString("_recovery", "") }.getOrDefault("")
@@ -361,9 +381,12 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
         change { it.apply { StudyPlan.addRecurringTask(this, name, date) } }
     }
 
-    fun wipe() = change("已清空打卡数据，保留设置与固定任务") {
-        CheckinCore.emptyState().put("settings", it.get("settings")).put("recur", it.get("recur"))
-            .put("recurFrom", it.optJSONObject("recurFrom")).put("tip", 1)
+    fun wipe() {
+        drafts.clearAll()
+        change("已清空打卡数据，保留设置与固定任务") {
+            CheckinCore.emptyState().put("settings", it.get("settings")).put("recur", it.get("recur"))
+                .put("recurFrom", it.optJSONObject("recurFrom")).put("tip", 1)
+        }
     }
 
     override fun onCleared() {

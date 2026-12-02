@@ -196,13 +196,18 @@ class StudyPlan(val data: JSONObject) {
 
     fun makeupLeft(month: String, state: JSONObject): Int = (2 - state.arr("mk").values().count { (it as String).startsWith(month) }).coerceAtLeast(0)
     fun isMakeup(date: String, state: JSONObject): Boolean = state.arr("mk").values().contains(date)
+    fun minRequired(date: String, state: JSONObject): Int {
+        val currentPhase = phase(date, state)
+        if (currentPhase.optInt("fs") == 1) return 1
+        return currentPhase.arr("tasks").values().filterIsInstance<JSONObject>()
+            .count { (!it.has("from") || date >= it.getString("from")) && it.optInt("min") == 1 }
+            .coerceAtLeast(1)
+    }
+
     fun satisfied(date: String, state: JSONObject): Boolean {
         val currentPhase = phase(date, state)
         if (currentPhase.optInt("fs") == 1) return anyDone(state.obj("days").optJSONObject(date))
-        val required = currentPhase.arr("tasks").values().filterIsInstance<JSONObject>()
-            .count { (!it.has("from") || date >= it.getString("from")) && it.optInt("min") == 1 }
-            .coerceAtLeast(1)
-        return minCount(date, state) >= required || isMakeup(date, state)
+        return minCount(date, state) >= minRequired(date, state) || isMakeup(date, state)
     }
 
     fun useMakeup(date: String, state: JSONObject, today: String) {

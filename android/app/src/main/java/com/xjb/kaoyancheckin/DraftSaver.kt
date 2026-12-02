@@ -64,7 +64,8 @@ internal fun patchDraft(state: JSONObject, field: DraftField, value: String, tod
         is DraftField.Words -> {
             require(CheckinCore.validDate(field.date) && field.date <= today) { "未来日期只读" }
             require(field.field in listOf("n", "r")) { "单词字段无效" }
-            val amount = if (value.isBlank()) 0 else value.toIntOrNull()
+            val trimmed = value.trim()
+            val amount = if (trimmed.isEmpty()) 0 else trimmed.toIntOrNull()
             require(amount != null && amount in 0..2000) { "单词数量须为 0–2000 的整数" }
             val days = state.obj("days")
             val existing = days.optJSONObject(field.date)
