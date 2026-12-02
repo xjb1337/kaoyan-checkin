@@ -1,7 +1,13 @@
 package com.xjb.kaoyancheckin
 
+import android.Manifest
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -16,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,6 +40,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.xjb.kaoyancheckin.ui.theme.AppTheme
 import com.xjb.kaoyancheckin.ui.theme.WebColors
 import com.xjb.kaoyancheckin.ui.theme.paletteFor
@@ -45,7 +54,12 @@ import java.time.LocalDate
 
 // Web vSet: exam, recurring tasks, makeup cards, backup/recovery and danger controls.
 @Composable
-internal fun SettingsScreen(model: CheckinViewModel, updates: UpdateViewModel, appearance: ThemeViewModel) {
+internal fun SettingsScreen(
+    model: CheckinViewModel,
+    updates: UpdateViewModel,
+    appearance: ThemeViewModel,
+    reminder: ReminderViewModel,
+) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -88,6 +102,15 @@ internal fun SettingsScreen(model: CheckinViewModel, updates: UpdateViewModel, a
             } }.onSuccess(model::stage).onFailure { model.notify("无法读取：${it.message}") }
         }
     }
+    val requestNotificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            reminder.setEnabled(true)
+            model.notify("已开启每日提醒（${reminder.settings.formattedTime}）")
+        } else {
+            reminder.setEnabled(false)
+            model.notify("未授予通知权限，请在系统设置开启")
+        }
+    }
     Section("外观主题") {
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
@@ -95,6 +118,65 @@ internal fun SettingsScreen(model: CheckinViewModel, updates: UpdateViewModel, a
         ) {
             AppTheme.entries.forEach { theme ->
                 ThemePreviewCard(theme, appearance.theme == theme) { appearance.select(theme) }
+            }
+        }
+    }
+    val reminderSettings = reminder.settings
+    Section(
+        "打卡提醒",
+        badge = if (reminderSettings.enabled) reminderSettings.formattedTime else "已关闭",
+        badgeColor = if (reminderSettings.enabled) webColors.accent else webColors.sub,
+        badgeBackground = if (reminderSettings.enabled) webColors.chipBlue else webColors.bg,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("每日最低线提醒", Modifier.weight(1f), fontSize = 14.sp, color = webColors.text)
+            Switch(
+                checked = reminderSettings.enabled,
+                onCheckedChange = { wantEnable ->
+                    if (!wantEnable) {
+                        reminder.setEnabled(false)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+                        reminder.setEnabled(false)
+                        model.notify("系统通知已关闭，请先在系统设置开启")
+                        openNotificationSettings(context)
+                    } else {
+                        reminder.setEnabled(true)
+                        model.notify("已开启每日提醒（${reminderSettings.formattedTime}）")
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("提醒时间", Modifier.weight(1f), fontSize = 14.sp, color = webColors.sub)
+            WebButton(
+                reminderSettings.formattedTime,
+                {
+                    TimePickerDialog(
+                        context,
+                        { _, hour, minute -> reminder.setTime(hour, minute) },
+                        reminderSettings.hour,
+                        reminderSettings.minute,
+                        true,
+                    ).show()
+                },
+                enabled = reminderSettings.enabled,
+                accessibilityLabel = "选择提醒时间",
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("未达标才提醒", webColors.accent, webColors.chipBlue)
+            Chip("每周备份提醒", webColors.sub, webColors.bg)
+        }
+        if (reminderSettings.enabled && !CheckinNotifications.hasPermission(context)) {
+            Spacer(Modifier.height(8.dp))
+            Banner("系统通知权限未开启") {
+                WebButton("去开启", { openNotificationSettings(context) })
             }
         }
     }
@@ -317,6 +399,12 @@ internal fun SettingsScreen(model: CheckinViewModel, updates: UpdateViewModel, a
             { retireTarget = null },
         ) { model.retireTask(name) }
     }
+}
+
+private fun openNotificationSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    runCatching { context.startActivity(intent) }
 }
 
 /** A pair of miniature pages makes the light and dark variants visible before selecting. */

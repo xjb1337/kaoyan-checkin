@@ -59,11 +59,15 @@ class MainActivity : ComponentActivity() {
             intent?.action = null
         }
         val themeFactory = ThemeViewModel.factory(application)
+        val reminderFactory = ReminderViewModel.factory(application)
+        val timerFactory = FocusTimerViewModel.factory(application)
         setContent {
             // Keep all ViewModels outside the theme provider so changing colors preserves drafts and navigation.
             val model: CheckinViewModel = viewModel()
             val updates: UpdateViewModel = viewModel()
             val appearance: ThemeViewModel = viewModel(factory = themeFactory)
+            val reminder: ReminderViewModel = viewModel(factory = reminderFactory)
+            val timer: FocusTimerViewModel = viewModel(factory = timerFactory)
             WebTheme(theme = appearance.theme) {
                 val colors = webColors
                 SideEffect {
@@ -73,7 +77,7 @@ class MainActivity : ComponentActivity() {
                         navigationBarStyle = SystemBarStyle.auto(colors.card.toArgb(), colors.card.toArgb()) { colors.dark },
                     )
                 }
-                CheckinApp(openTodaySignal, model, updates, appearance)
+                CheckinApp(openTodaySignal, model, updates, appearance, reminder, timer)
             }
         }
     }
@@ -88,7 +92,14 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun CheckinApp(openTodaySignal: Int, model: CheckinViewModel, updates: UpdateViewModel, appearance: ThemeViewModel) {
+private fun CheckinApp(
+    openTodaySignal: Int,
+    model: CheckinViewModel,
+    updates: UpdateViewModel,
+    appearance: ThemeViewModel,
+    reminder: ReminderViewModel,
+    timer: FocusTimerViewModel,
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val snackbar = remember { SnackbarHostState() }
@@ -215,7 +226,7 @@ private fun CheckinApp(openTodaySignal: Int, model: CheckinViewModel, updates: U
                         }
                     }
                     when (model.page) {
-                        0 -> TodayScreen(model, openStudyPlan) {
+                        0 -> TodayScreen(model, timer, openStudyPlan) {
                             reviewSubPage = 0
                             model.page = 2
                         }
@@ -231,7 +242,7 @@ private fun CheckinApp(openTodaySignal: Int, model: CheckinViewModel, updates: U
                             SegmentedBar(listOf("进度预测", "统计趋势"), reviewSubPage) { reviewSubPage = it }
                             if (reviewSubPage == 0) ProgressScreen(model, openStudyPlan) else StatsScreen(model)
                         }
-                        else -> SettingsScreen(model, updates, appearance)
+                        else -> SettingsScreen(model, updates, appearance, reminder)
                     }
                 }
             }

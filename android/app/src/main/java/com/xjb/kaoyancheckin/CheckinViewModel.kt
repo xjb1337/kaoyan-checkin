@@ -316,6 +316,28 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Commit focus timer duration to its explicit startDate (never rolled forward across midnight). */
+    fun recordTimerHours(date: String, subject: String, addedHours: Double, minutes: Int): Boolean {
+        if (addedHours <= 0.0) return false
+        val current = currentDay()
+        val target = if (CheckinCore.validDate(date) && date <= current) date else current
+        val existingTotal = state.obj("days").optJSONObject(target)?.optDouble("h", 0.0) ?: 0.0
+        if (existingTotal + addedHours > 24.0001) {
+            notify("一天的学习时长不能超过 24 小时")
+            return false
+        }
+        flushDraft(DraftField.Hours(target, subject))
+        val now = System.currentTimeMillis()
+        change(success = "已计入 $subject ${minutes} 分钟（+${hours(addedHours)}h）") { state ->
+            editDayRecord(state, target, current, now) { day ->
+                val value = (day.obj("sh").optDouble(subject, 0.0) + addedHours).coerceAtLeast(0.0)
+                val updated = CheckinCore.setHours(day, subject, value)
+                day.put("h", updated.get("h")).put("sh", updated.get("sh"))
+            }
+        }
+        return true
+    }
+
     fun stage(raw: String) {
         val request = ++previewRequest
         pendingRaw = null

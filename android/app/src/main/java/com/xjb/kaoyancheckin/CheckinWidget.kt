@@ -129,8 +129,7 @@ class CheckinWidget : AppWidgetProvider() {
             val layout = widgetLayout(width, height, snapshot?.required ?: 2)
             val status = widgetStatus(snapshot)
             val views = RemoteViews(context.packageName, R.layout.checkin_widget)
-            val open = Intent(context, MainActivity::class.java).setAction(OPEN_TODAY)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val open = openTodayIntent(context)
             val openIntent = PendingIntent.getActivity(context, widgetId, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             views.setOnClickPendingIntent(R.id.widget_root, openIntent)
             views.setInt(R.id.widget_backdrop, "setColorFilter", c.card.toArgb())
@@ -189,6 +188,10 @@ class CheckinWidget : AppWidgetProvider() {
             return views
         }
 
+        internal fun openTodayIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).setAction(OPEN_TODAY)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
         internal fun isOpenToday(intent: Intent?): Boolean = intent?.action == OPEN_TODAY
     }
 }
@@ -231,6 +234,7 @@ class WidgetClockReceiver : BroadcastReceiver() {
             runCatching { WidgetNotice.clear(context) }
         }
         runCatching { WidgetRefresh.schedule(context) }
+        runCatching { ReminderScheduler.rescheduleAll(context) }
         runCatching { CheckinWidget.refreshAll(context) }
     }
 }
