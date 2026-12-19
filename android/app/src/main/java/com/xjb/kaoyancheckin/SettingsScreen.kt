@@ -59,6 +59,7 @@ internal fun SettingsScreen(
     updates: UpdateViewModel,
     appearance: ThemeViewModel,
     reminder: ReminderViewModel,
+    ai: AiViewModel,
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -365,9 +366,10 @@ internal fun SettingsScreen(
         Spacer(Modifier.height(10.dp))
         WebButton("清空打卡数据", { confirm = "wipe" }, Modifier.fillMaxWidth(), enabled, big = true, danger = true)
     }
+    AiSettingsSection(ai, model::notify)
     UpdateSettings(updates)
     Section("同步状态") {
-        Tip("数据保存在本机，不会自动同步到网页或云。检查应用更新时会访问 GitHub。换手机或清除数据前，请导出 JSON 并保存到手机外。")
+        Tip("数据保存在本机，不会自动同步到网页或云。检查应用更新时会访问 GitHub；使用 AI 助手时仅向你配置的接口发送请求与学习快照。换手机或清除数据前，请导出 JSON 并保存到手机外。")
     }
     if (confirm.isNotEmpty()) {
         val action = confirm

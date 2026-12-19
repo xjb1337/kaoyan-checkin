@@ -9,12 +9,85 @@ import java.time.DayOfWeek
 
 data class StudyTask(val id: String, val label: String, val tag: String)
 
+private data class PhaseTaskSpec(
+    val id: String,
+    val label: String,
+    val tag: String,
+    val min: Int,
+    val from: String?,
+)
+
+private data class PhaseSpec(
+    val raw: JSONObject,
+    val id: String,
+    val start: String,
+    val end: String,
+    val name: String,
+    val goalHours: Double,
+    val fs: Int,
+    val tasks: List<PhaseTaskSpec>,
+)
+
 class StudyPlan(val data: JSONObject) {
     val start: String = data.getString("START")
     val historyStart: String = data.getString("HISTORY_START")
     val subjects: List<JSONObject> = data.arr("SUBJ").values().map { it as JSONObject }
     val milestones: List<JSONArray> = data.arr("MILES").values().map { it as JSONArray }
     private val focusSubjects = subjects.filter { it.has("taskId") }.associateBy { it.getString("taskId") }
+    private val focusTaskSpecs = focusSubjects.mapValues { (taskId, subject) ->
+        PhaseTaskSpec(taskId, "${subject.getString("name")} · 教材/提纲 + 章节真题", "西综", min = 0, from = null)
+    }
+    private val legacyPhaseSpec = parsePhaseSpec(data.obj("LEGACY_PHASE"))
+    private val phaseSpecs = data.arr("PHASES").values().map { parsePhaseSpec(it as JSONObject) }
+    private val ph4Spec = parsePhaseSpec(data.obj("PH4"))
+    private val ph5Spec = parsePhaseSpec(data.obj("PH5"))
+    private val defaultPhaseSpec = phaseSpecs.first()
+
+    private fun parsePhaseSpec(obj: JSONObject): PhaseSpec {
+        val rawTasks = obj.arr("tasks")
+        val tasks = ArrayList<PhaseTaskSpec>(rawTasks.length())
+        for (i in 0 until rawTasks.length()) {
+            val t = rawTasks.getJSONObject(i)
+            tasks.add(
+                PhaseTaskSpec(
+                    id = t.getString("id"),
+                    label = t.getString("label"),
+                    tag = t.getString("tag"),
+                    min = t.optInt("min", 0),
+                    from = if (t.has("from")) t.getString("from") else null,
+                ),
+            )
+        }
+        return PhaseSpec(
+            raw = obj,
+            id = obj.optString("id"),
+            start = obj.optString("s"),
+            end = obj.optString("e"),
+            name = obj.optString("name"),
+            goalHours = obj.optDouble("gh", 1.5).let { if (it == 0.0) 1.5 else it },
+            fs = obj.optInt("fs", 0),
+            tasks = tasks,
+        )
+    }
+
+    private fun calendarPhaseSpec(date: String, exam: String): PhaseSpec {
+        if (date < start) return legacyPhaseSpec
+        if (date >= exam) return ph5Spec
+        for (spec in phaseSpecs) {
+            if (date >= spec.start && date <= spec.end) return spec
+        }
+        if (date >= "2027-12-01" && date < exam) return ph4Spec
+        return defaultPhaseSpec
+    }
+
+    private fun phaseTasks(spec: PhaseSpec, focus: JSONObject?): List<PhaseTaskSpec> {
+        if (focus == null) return spec.tasks
+        val task = focusTaskSpecs[focus.getString("taskId")] ?: return spec.tasks
+        val originalIndex = spec.tasks.indexOfFirst { it.id in focusSubjects }
+        val updated = spec.tasks.filterNot { it.id in focusSubjects }.toMutableList()
+        updated.add(if (originalIndex < 0) updated.size else originalIndex, task)
+        return updated
+    }
 
     fun exam(state: JSONObject): String = state.obj("settings").optString("exam", "2027-12-25")
     fun phase(date: String, state: JSONObject): JSONObject {
@@ -30,11 +103,13 @@ class StudyPlan(val data: JSONObject) {
 
     private fun calendarPhase(date: String, state: JSONObject): JSONObject {
         val exam = exam(state)
-        if (date < start) return data.obj("LEGACY_PHASE").copyJson()
-        if (date >= exam) return data.obj("PH5").copyJson().put("s", exam).put("e", "2028-08-31")
-        data.arr("PHASES").values().map { it as JSONObject }.firstOrNull { date >= it.getString("s") && date <= it.getString("e") }?.let { return it.copyJson() }
-        if (date >= "2027-12-01" && date < exam) return data.obj("PH4").copyJson().put("s", "2027-12-01").put("e", addDays(exam, -1))
-        return data.arr("PHASES").getJSONObject(0).copyJson()
+        val spec = calendarPhaseSpec(date, exam)
+        val copy = spec.raw.copyJson()
+        if (date >= exam) return copy.put("s", exam).put("e", "2028-08-31")
+        if (spec === ph4Spec && date >= "2027-12-01" && date < exam) {
+            return copy.put("s", "2027-12-01").put("e", addDays(exam, -1))
+        }
+        return copy
     }
 
     internal fun subjectWindow(subject: JSONObject, state: JSONObject): JSONObject {
@@ -77,29 +152,38 @@ class StudyPlan(val data: JSONObject) {
 
     fun goalHours(date: String, state: JSONObject, today: String): Double =
         if (date < start && (date >= today || state.obj("days").optJSONObject(date) == null)) 0.0
-        else phase(date, state).optDouble("gh", 1.5).let { if (it == 0.0) 1.5 else it }
+        else calendarPhaseSpec(date, exam(state)).goalHours
 
     fun tasks(date: String, state: JSONObject, today: String): List<StudyTask> {
         val record = state.obj("days").optJSONObject(date)
         val beforePlan = date < start && (date >= today || record == null)
-        val tasks = if (beforePlan) mutableListOf() else phase(date, state).arr("tasks").values().map { it as JSONObject }
-            .filter { !it.has("from") || date >= it.getString("from") }
-            .map { StudyTask(it.getString("id"), it.getString("label"), it.getString("tag")) }.toMutableList()
-        // A switch during the day keeps already checked subject tasks visible under their own IDs.
-        if (!beforePlan && record != null && date >= start && date < exam(state) && subjectFocusEntry(state, date) != null) {
-            val shownIds = tasks.map { it.id }.toSet()
-            focusSubjects.forEach { (id, subject) ->
-                if (id !in shownIds && isDone(record, id)) {
-                    val task = focusTask(subject)
-                    tasks.add(StudyTask(id, task.getString("label"), task.getString("tag")))
+        val tasks = mutableListOf<StudyTask>()
+        if (!beforePlan) {
+            val exam = exam(state)
+            val focus = focusSubject(date, state)
+            val specTasks = phaseTasks(calendarPhaseSpec(date, exam), focus)
+            specTasks.forEach { t ->
+                if (t.from == null || date >= t.from) tasks.add(StudyTask(t.id, t.label, t.tag))
+            }
+            // A switch during the day keeps already checked subject tasks visible under their own IDs.
+            if (record != null && date >= start && date < exam && subjectFocusEntry(state, date) != null) {
+                val shownIds = tasks.mapTo(HashSet()) { it.id }
+                focusTaskSpecs.forEach { (id, spec) ->
+                    if (id !in shownIds && isDone(record, id)) {
+                        tasks.add(StudyTask(id, spec.label, spec.tag))
+                    }
                 }
             }
         }
         val recurring = recurringTasksOn(state, date)
         recurring.forEach { name -> tasks.add(StudyTask("r:$name", name, "自定义")) }
-        record?.arr("c")?.values()?.filterIsInstance<JSONObject>()
-            ?.filter { it.optString("n").isNotEmpty() && it.getString("n") !in recurring }
-            ?.forEach { tasks.add(StudyTask("c:${it.getString("n")}", it.getString("n"), "自定义")) }
+        record?.optJSONArray("c")?.let { custom ->
+            for (i in 0 until custom.length()) {
+                val obj = custom.opt(i) as? JSONObject ?: continue
+                val n = obj.optString("n")
+                if (n.isNotEmpty() && n !in recurring) tasks.add(StudyTask("c:$n", n, "自定义"))
+            }
+        }
         return tasks
     }
 
@@ -187,43 +271,78 @@ class StudyPlan(val data: JSONObject) {
 
     fun minCount(date: String, state: JSONObject): Int {
         val record = state.obj("days").optJSONObject(date)
-        val currentPhase = phase(date, state)
-        if (currentPhase.optInt("fs") == 1) return if (anyDone(record)) 1 else 0
-        return currentPhase.arr("tasks").values().filterIsInstance<JSONObject>()
-            .filter { (!it.has("from") || date >= it.getString("from")) && it.optInt("min") == 1 }
-            .count { record?.obj("t")?.optBoolean(it.getString("id")) == true }
+        val spec = calendarPhaseSpec(date, exam(state))
+        if (spec.fs == 1) return if (anyDone(record)) 1 else 0
+        val tObj = record?.optJSONObject("t") ?: return 0
+        var count = 0
+        for (t in spec.tasks) {
+            if (t.min == 1 && (t.from == null || date >= t.from) && tObj.optBoolean(t.id)) count++
+        }
+        return count
     }
 
     fun makeupLeft(month: String, state: JSONObject): Int = (2 - state.arr("mk").values().count { (it as String).startsWith(month) }).coerceAtLeast(0)
     fun isMakeup(date: String, state: JSONObject): Boolean = state.arr("mk").values().contains(date)
     fun minRequired(date: String, state: JSONObject): Int {
-        val currentPhase = phase(date, state)
-        if (currentPhase.optInt("fs") == 1) return 1
-        return currentPhase.arr("tasks").values().filterIsInstance<JSONObject>()
-            .count { (!it.has("from") || date >= it.getString("from")) && it.optInt("min") == 1 }
-            .coerceAtLeast(1)
+        val spec = calendarPhaseSpec(date, exam(state))
+        if (spec.fs == 1) return 1
+        var count = 0
+        for (t in spec.tasks) {
+            if (t.min == 1 && (t.from == null || date >= t.from)) count++
+        }
+        return count.coerceAtLeast(1)
     }
 
     fun satisfied(date: String, state: JSONObject): Boolean {
-        val currentPhase = phase(date, state)
-        if (currentPhase.optInt("fs") == 1) return anyDone(state.obj("days").optJSONObject(date))
+        val spec = calendarPhaseSpec(date, exam(state))
+        if (spec.fs == 1) return anyDone(state.obj("days").optJSONObject(date))
         return minCount(date, state) >= minRequired(date, state) || isMakeup(date, state)
     }
 
     fun useMakeup(date: String, state: JSONObject, today: String) {
-        require(date >= start && date < today && phase(date, state).optInt("fs") != 1 && !satisfied(date, state)) { "这天无需补签或不能补签" }
+        require(date >= start && date < today && calendarPhaseSpec(date, exam(state)).fs != 1 && !satisfied(date, state)) { "这天无需补签或不能补签" }
         require(makeupLeft(date.take(7), state) > 0) { "本月补签卡已用完" }
         state.arr("mk").put(date)
     }
 
     fun streak(state: JSONObject, today: String): Int {
-        var date = if (satisfied(today, state)) today else addDays(today, -1)
+        val examDate = exam(state)
+        val mkArr = state.optJSONArray("mk")
+        val makeupSet = if (mkArr != null && mkArr.length() > 0) {
+            HashSet<String>(mkArr.length()).also { set ->
+                for (i in 0 until mkArr.length()) mkArr.optString(i).takeIf(String::isNotEmpty)?.let(set::add)
+            }
+        } else emptySet()
+        val daysObj = state.optJSONObject("days")
+        fun satisfiedFast(d: String): Boolean {
+            val spec = calendarPhaseSpec(d, examDate)
+            if (spec.fs == 1) return anyDone(daysObj?.optJSONObject(d))
+            if (d in makeupSet) return true
+            val tObj = daysObj?.optJSONObject(d)?.optJSONObject("t") ?: return false
+            var done = 0
+            var req = 0
+            for (t in spec.tasks) {
+                if (t.min == 1 && (t.from == null || d >= t.from)) {
+                    req++
+                    if (tObj.optBoolean(t.id)) done++
+                }
+            }
+            return done >= req.coerceAtLeast(1)
+        }
+        var date = if (satisfiedFast(today)) today else addDays(today, -1)
         var count = 0
-        while (count < 999 && satisfied(date, state)) { count++; date = addDays(date, -1) }
+        while (count < 999 && satisfiedFast(date)) { count++; date = addDays(date, -1) }
         return count
     }
 
     companion object {
+        @Volatile private var cachedPlan: StudyPlan? = null
+        internal fun cached(context: android.content.Context): StudyPlan = cachedPlan ?: synchronized(this) {
+            cachedPlan ?: StudyPlan(
+                JSONObject(context.applicationContext.assets.open("plan.json").bufferedReader().use { it.readText() }),
+            ).also { cachedPlan = it }
+        }
+
         fun addDays(date: String, days: Long): String = LocalDate.parse(date).plusDays(days).toString()
         fun monday(date: String): String = LocalDate.parse(date).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toString()
         fun nextWithinLimit(date: String, limit: String, days: Long): String? =
