@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
         val themeFactory = ThemeViewModel.factory(application)
         val reminderFactory = ReminderViewModel.factory(application)
         val timerFactory = FocusTimerViewModel.factory(application)
+        val aiFactory = AiViewModel.factory(application)
         setContent {
             // Keep all ViewModels outside the theme provider so changing colors preserves drafts and navigation.
             val model: CheckinViewModel = viewModel()
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
             val appearance: ThemeViewModel = viewModel(factory = themeFactory)
             val reminder: ReminderViewModel = viewModel(factory = reminderFactory)
             val timer: FocusTimerViewModel = viewModel(factory = timerFactory)
+            val ai: AiViewModel = viewModel(factory = aiFactory)
             WebTheme(theme = appearance.theme) {
                 val colors = webColors
                 SideEffect {
@@ -77,7 +79,7 @@ class MainActivity : ComponentActivity() {
                         navigationBarStyle = SystemBarStyle.auto(colors.card.toArgb(), colors.card.toArgb()) { colors.dark },
                     )
                 }
-                CheckinApp(openTodaySignal, model, updates, appearance, reminder, timer)
+                CheckinApp(openTodaySignal, model, updates, appearance, reminder, timer, ai)
             }
         }
     }
@@ -99,6 +101,7 @@ private fun CheckinApp(
     appearance: ThemeViewModel,
     reminder: ReminderViewModel,
     timer: FocusTimerViewModel,
+    ai: AiViewModel,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -152,6 +155,14 @@ private fun CheckinApp(
         if (openTodaySignal > 0) { model.page = 0; model.selected = model.currentDay() }
     }
     UpdateDialog(updates, model::notify)
+    if (ai.sheetOpen) {
+        AiChatSheet(
+            ai = ai,
+            checkin = model,
+            onOpenSettings = { model.page = 3 },
+            onDismiss = { ai.closeSheet() },
+        )
+    }
     LaunchedEffect(model) { model.events.collectLatest { notices.showSnackbar(it) } }
     LaunchedEffect(model, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -188,7 +199,7 @@ private fun CheckinApp(
     val hasData = remember(model.state) { CheckinCore.hasData(model.state) }
     Column(Modifier.fillMaxSize().background(c.bg).imePadding()
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
-        Header(model)
+        Header(model, onOpenAi = { ai.openSheet() })
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             if (!model.ready) CircularProgressIndicator(Modifier.align(Alignment.Center))
             else {
@@ -242,7 +253,7 @@ private fun CheckinApp(
                             SegmentedBar(listOf("进度预测", "统计趋势"), reviewSubPage) { reviewSubPage = it }
                             if (reviewSubPage == 0) ProgressScreen(model, openStudyPlan) else StatsScreen(model)
                         }
-                        else -> SettingsScreen(model, updates, appearance, reminder)
+                        else -> SettingsScreen(model, updates, appearance, reminder, ai)
                     }
                 }
             }
@@ -274,7 +285,7 @@ private fun CheckinApp(
 
 // Web .hd: fixed header; the top inset is painted with the same page background.
 @Composable
-private fun Header(model: CheckinViewModel) {
+private fun Header(model: CheckinViewModel, onOpenAi: () -> Unit) {
     val c = webColors
     val remaining = remember(model.ready, model.today, model.state) {
         if (model.ready) daysBetween(model.today, model.plan.exam(model.state)) else 0
@@ -298,6 +309,18 @@ private fun Header(model: CheckinViewModel) {
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
+            Text(
+                "AI",
+                color = c.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(c.chipBlue)
+                    .clickable(role = Role.Button, onClick = onOpenAi)
+                    .semantics { contentDescription = "打开 AI 助手" }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            )
         }
         Divider()
     }

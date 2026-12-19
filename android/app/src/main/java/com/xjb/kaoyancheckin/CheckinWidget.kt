@@ -82,9 +82,8 @@ class CheckinWidget : AppWidgetProvider() {
 
         internal suspend fun render(context: Context, manager: AppWidgetManager, ids: IntArray) = renderMutex.withLock {
             val snapshot = runCatching {
-                val raw = CheckinRepository.get(context).read()
-                val state = if (raw == null) CheckinCore.emptyState() else CheckinCore.parseBackupDocument(raw)
-                val plan = StudyPlan(JSONObject(context.assets.open("plan.json").bufferedReader().use { it.readText() }))
+                val (state, _) = CheckinRepository.get(context).readParsed()
+                val plan = StudyPlan.cached(context)
                 widgetSnapshot(plan, state, CheckinCore.today())
             }.getOrNull()
             val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE

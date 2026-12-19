@@ -55,9 +55,9 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
     private val messages = Channel<String>(Channel.BUFFERED)
     val events = messages.receiveAsFlow()
     private val undoPrefs = application.getSharedPreferences("undo_prefs", Context.MODE_PRIVATE)
-    val plan: StudyPlan by lazy {
-        StudyPlan(JSONObject(application.assets.open("plan.json").bufferedReader().use { it.readText() }))
-    }
+    private val planLoaded: StudyPlan by lazy { StudyPlan.cached(application) }
+    val plan: StudyPlan get() = planLoaded
+    private var lastAppliedRevision: Long = -1L
     var state by mutableStateOf(CheckinCore.emptyState())
         private set
     var ready by mutableStateOf(false)
@@ -92,7 +92,9 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
     init {
         // Subscribe before the initial read, so a simultaneous widget write cannot be missed.
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            repository.changes.collect { reload() }
+            repository.changes.collect {
+                if (repository.revision != lastAppliedRevision) reload()
+            }
         }
         viewModelScope.launch { reload() }
     }
@@ -101,10 +103,16 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
         withContext(Dispatchers.IO) { plan }
         var rawOnFailure: String? = null
         try {
-            state = repository.inspect { raw ->
-                rawOnFailure = raw
-                if (raw == null) CheckinCore.emptyState() else CheckinCore.parseBackupDocument(raw)
+            val (parsed, rev) = try {
+                repository.readParsed()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                rawOnFailure = runCatching { repository.read() }.getOrNull()
+                throw e
             }
+            state = parsed
+            lastAppliedRevision = rev
             pendingUndo = liveUndo(state, System.currentTimeMillis())?.takeUnless { it.token == dismissedUndo }
             recoveryRaw = null
             loadError = ""
@@ -159,10 +167,13 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
         return try {
             check(ready) { "正在读取本机数据" }
             check(loadError.isEmpty() || allowRecovery) { loadError }
-            val changed = repository.update(allowRecovery, block)
-            if (changed) {
+            val updated = repository.updateState(allowRecovery, block)
+            if (updated != null) {
+                val (newState, rev) = updated
                 if (allowRecovery) { recoveryRaw = null; loadError = ""; pendingRaw = null; preview = null }
-                reload()
+                state = newState
+                lastAppliedRevision = rev
+                pendingUndo = liveUndo(newState, System.currentTimeMillis())?.takeUnless { it.token == dismissedUndo }
                 runCatching { CheckinWidget.refreshAll(getApplication()) }
                 success?.let(::notify)
             } else noChange?.let(::notify)
@@ -401,6 +412,30 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
     internal fun addRecurringTask(name: String) {
         val date = currentDay()
         change { it.apply { StudyPlan.addRecurringTask(this, name, date) } }
+    }
+
+    internal suspend fun applyAiActions(actions: List<AiProposedAction>): List<AiActionOutcome> {
+        if (actions.isEmpty()) return emptyList()
+        if (loadError.isNotEmpty()) {
+            return actions.map { AiActionOutcome(it.id, false, "存档异常，无法写入") }
+        }
+        flushDrafts()
+        val current = currentDay()
+        val now = System.currentTimeMillis()
+        var outcomes: List<AiActionOutcome> = emptyList()
+        val ok = commitChange { original ->
+            val result = AiActionExecutor.applyBatch(original, plan, current, actions, now)
+            outcomes = result.outcomes
+            result.state
+        }
+        if (!ok) {
+            outcomes = if (outcomes.isEmpty()) {
+                actions.map { AiActionOutcome(it.id, false, "写入失败") }
+            } else {
+                outcomes.map { if (it.success) it.copy(success = false, message = "保存校验失败，未写入") else it }
+            }
+        }
+        return outcomes
     }
 
     fun wipe() {

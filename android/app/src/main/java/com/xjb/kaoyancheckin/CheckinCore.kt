@@ -16,7 +16,31 @@ fun JSONObject.namesList(): List<String> = keys().asSequence().toList()
 fun JSONObject.obj(key: String): JSONObject = optJSONObject(key) ?: JSONObject()
 fun JSONObject.arr(key: String): JSONArray = optJSONArray(key) ?: JSONArray()
 fun JSONArray.values(): List<Any> = (0 until length()).map { get(it) }
-fun JSONObject.copyJson(): JSONObject = JSONObject(toString())
+fun JSONObject.copyJson(): JSONObject = fastCopyObject(this)
+
+private fun fastCopyObject(src: JSONObject): JSONObject {
+    val out = JSONObject()
+    val keys = src.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        out.put(key, fastCopyValue(src.get(key)))
+    }
+    return out
+}
+
+private fun fastCopyArray(src: JSONArray): JSONArray {
+    val out = JSONArray()
+    for (i in 0 until src.length()) {
+        out.put(fastCopyValue(src.get(i)))
+    }
+    return out
+}
+
+private fun fastCopyValue(value: Any?): Any? = when (value) {
+    is JSONObject -> fastCopyObject(value)
+    is JSONArray -> fastCopyArray(value)
+    else -> value
+}
 
 object CheckinCore {
     const val MAX_TEXT = 5 * 1024 * 1024
@@ -26,6 +50,9 @@ object CheckinCore {
     // Tests can fix the date; the application normally uses Shanghai system time.
     internal var clock: Clock = Clock.system(shanghai)
     private val dangerous = setOf("__proto__", "constructor", "prototype")
+    private val digitsRegex = Regex("[0-9]+")
+    private val reviewKeys = arrayOf("g", "s", "n")
+    private val wordKeys = arrayOf("n", "r")
 
     private fun fail(message: String): Nothing = throw IllegalArgumentException(message)
     private fun text(value: Any?, max: Int = MAX_TEXT) = value is String && value.length <= max
@@ -47,14 +74,23 @@ object CheckinCore {
     }
     private fun fallback(value: Any?, default: Any): Any = if (truthy(value)) value!! else default
     private fun round(value: Double) = floor(value * 100 + 0.5) / 100
-    private fun sameJson(a: Any?, b: Any?): Boolean = when {
-        a is JSONObject && b is JSONObject -> a.namesList().size == b.namesList().size &&
-            a.namesList().all { b.has(it) && sameJson(a.opt(it), b.opt(it)) }
-        a is JSONArray && b is JSONArray -> a.length() == b.length() &&
-            (0 until a.length()).all { sameJson(a.opt(it), b.opt(it)) }
-        a == null || a === JSONObject.NULL -> b == null || b === JSONObject.NULL
-        b == null || b === JSONObject.NULL -> false
-        else -> a == b
+    private fun sameJson(a: Any?, b: Any?): Boolean {
+        return when {
+            a is JSONObject && b is JSONObject -> {
+                if (a.length() != b.length()) return false
+                val keys = a.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (!b.has(key) || !sameJson(a.opt(key), b.opt(key))) return false
+                }
+                true
+            }
+            a is JSONArray && b is JSONArray -> a.length() == b.length() &&
+                (0 until a.length()).all { sameJson(a.opt(it), b.opt(it)) }
+            a == null || a === JSONObject.NULL -> b == null || b === JSONObject.NULL
+            b == null || b === JSONObject.NULL -> false
+            else -> a == b
+        }
     }
 
     fun today(): String = LocalDate.now(clock).toString()
@@ -66,18 +102,45 @@ object CheckinCore {
         return (next.toEpochMilli() - now.toEpochMilli()).coerceAtLeast(1L)
     }
     fun validDate(value: Any?): Boolean {
-        if (value !is String || !Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}").matches(value)) return false
-        return runCatching { LocalDate.parse(value).toString() == value }.getOrDefault(false)
+        if (value !is String || value.length != 10) return false
+        if (value[4] != '-' || value[7] != '-') return false
+        val year = parseDigits(value, 0, 4) ?: return false
+        val month = parseDigits(value, 5, 7) ?: return false
+        val day = parseDigits(value, 8, 10) ?: return false
+        if (month !in 1..12 || day < 1) return false
+        val maxDay = when (month) {
+            1, 3, 5, 7, 8, 10, 12 -> 31
+            4, 6, 9, 11 -> 30
+            2 -> if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) 29 else 28
+            else -> return false
+        }
+        return day <= maxDay
+    }
+
+    private fun parseDigits(text: String, start: Int, end: Int): Int? {
+        var result = 0
+        for (i in start until end) {
+            val d = text[i] - '0'
+            if (d !in 0..9) return null
+            result = result * 10 + d
+        }
+        return result
     }
 
     private fun safeKeys(value: Any?, depth: Int = 0) {
         if (depth > 15) fail("数据嵌套过深")
         when (value) {
-            is JSONObject -> value.namesList().forEach {
-                if (it in dangerous) fail("数据包含不安全字段")
-                safeKeys(value.get(it), depth + 1)
+            is JSONObject -> {
+                val keys = value.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key in dangerous) fail("数据包含不安全字段")
+                    safeKeys(value.get(key), depth + 1)
+                }
             }
-            is JSONArray -> value.values().forEach { safeKeys(it, depth + 1) }
+            is JSONArray -> {
+                for (i in 0 until value.length()) safeKeys(value.get(i), depth + 1)
+            }
         }
     }
 
@@ -90,14 +153,22 @@ object CheckinCore {
         val hours = fallback(value.opt("sh"), JSONObject())
         val review = fallback(value.opt("rw"), JSONObject())
         val words = nullish(value.opt("w"), JSONObject())
-        return tasks is JSONObject && tasks.namesList().all { tasks.get(it) is Boolean } &&
-            custom is JSONArray && custom.values().all(::task) &&
-            skipped is JSONArray && skipped.values().all { text(it) } &&
-            number(nullish(value.opt("h"), 0)) && number(nullish(value.opt("u"), 0)) &&
-            hours is JSONObject && hours.namesList().all { text(it) && number(hours.get(it)) } &&
-            review is JSONObject && listOf("g", "s", "n").all { text(nullish(review.opt(it), "")) } &&
-            words is JSONObject && listOf("n", "r").all { !words.has(it) || integerIn(words.opt(it), 0, 2000) } &&
-            text(nullish(value.opt("note"), ""))
+        if (tasks !is JSONObject || custom !is JSONArray || skipped !is JSONArray ||
+            hours !is JSONObject || review !is JSONObject || words !is JSONObject) return false
+        if (!number(nullish(value.opt("h"), 0)) || !number(nullish(value.opt("u"), 0))) return false
+        if (!text(nullish(value.opt("note"), ""))) return false
+        val taskKeys = tasks.keys()
+        while (taskKeys.hasNext()) if (tasks.get(taskKeys.next()) !is Boolean) return false
+        for (i in 0 until custom.length()) if (!task(custom.get(i))) return false
+        for (i in 0 until skipped.length()) if (!text(skipped.get(i))) return false
+        val hourKeys = hours.keys()
+        while (hourKeys.hasNext()) {
+            val k = hourKeys.next()
+            if (!text(k) || !number(hours.get(k))) return false
+        }
+        for (k in reviewKeys) if (!text(nullish(review.opt(k), ""))) return false
+        for (k in wordKeys) if (words.has(k) && !integerIn(words.opt(k), 0, 2000)) return false
+        return true
     }
 
     private fun validWeek(value: Any?): Boolean = value is JSONObject &&
@@ -177,7 +248,7 @@ object CheckinCore {
         if (chapterDates !is JSONObject || !chapterDates.namesList().all { key ->
                 val dates = chapterDates.opt(key)
                 dates is JSONObject && dates.namesList().all { index ->
-                    Regex("[0-9]+").matches(index) && validDate(dates.opt(index))
+                    digitsRegex.matches(index) && validDate(dates.opt(index))
                 }
             }) fail("章节日期格式错误")
         if (makeup !is JSONArray || !makeup.values().all(::validDate)) fail("补签日期格式错误")
@@ -194,11 +265,14 @@ object CheckinCore {
         if (raw.hasValue("_recovery") && !text(raw.opt("_recovery"))) fail("恢复副本格式错误")
         if (!number(nullish(raw.opt("upd"), 0)) || !number(nullish(raw.opt("bk"), 0))) fail("备份时间格式错误")
         val days = JSONObject()
-        raw.obj("days").namesList().forEach { date ->
-            val source = raw.obj("days").getJSONObject(date)
+        val rawDays = raw.obj("days")
+        val dayKeys = rawDays.keys()
+        while (dayKeys.hasNext()) {
+            val date = dayKeys.next()
+            val source = rawDays.getJSONObject(date)
             val review = source.obj("rw")
-            val record = JSONObject().put("t", source.obj("t").copyJson()).put("c", JSONArray(source.arr("c").toString()))
-                .put("h", fallback(source.opt("h"), 0)).put("sh", source.obj("sh").copyJson())
+            val record = JSONObject().put("t", fastCopyObject(source.obj("t"))).put("c", fastCopyArray(source.arr("c")))
+                .put("h", fallback(source.opt("h"), 0)).put("sh", fastCopyObject(source.obj("sh")))
                 .put("rw", JSONObject().put("g", nullish(review.opt("g"), nullish(source.opt("note"), "")))
                     .put("s", nullish(review.opt("s"), "")).put("n", nullish(review.opt("n"), "")))
                 .put("u", fallback(source.opt("u"), 0))
@@ -207,7 +281,7 @@ object CheckinCore {
                 val skipped = source.arr("sk").values().filterIsInstance<String>().filter { it.isNotEmpty() }.distinct()
                 if (skipped.isNotEmpty()) record.put("sk", JSONArray(skipped))
             }
-            days.put(date, normalizeHours(record))
+            days.put(date, normalizeHoursInPlace(record))
         }
         val normalizedChapterDates = JSONObject()
         chapterDates.namesList().forEach { key ->
@@ -227,11 +301,11 @@ object CheckinCore {
         recurFrom.namesList().forEach { name ->
             if (name in recurNames) normalizedRecurFrom.put(name, recurFrom.getString(name))
         }
-        val result = JSONObject().put("schemaVersion", 2).put("days", days).put("weeks", JSONObject(weeks.toString()))
-            .put("recur", JSONArray(recur.toString())).put("scores", JSONArray(scores.toString()))
-            .put("ch", chapters.copyJson()).put("cf", (firstChapters as JSONObject).copyJson())
-            .put("ce", (completedChapters as JSONObject).copyJson()).put("cd", normalizedChapterDates)
-            .put("mk", JSONArray(makeup.toString()))
+        val result = JSONObject().put("schemaVersion", 2).put("days", days).put("weeks", fastCopyObject(weeks as JSONObject))
+            .put("recur", fastCopyArray(recur as JSONArray)).put("scores", fastCopyArray(scores as JSONArray))
+            .put("ch", fastCopyObject(chapters as JSONObject)).put("cf", fastCopyObject(firstChapters as JSONObject))
+            .put("ce", fastCopyObject(completedChapters as JSONObject)).put("cd", normalizedChapterDates)
+            .put("mk", fastCopyArray(makeup as JSONArray))
             .put("settings", JSONObject().put("exam", fallback(settings.opt("exam"), "2027-12-25"))
                 .put("backupDays", fallback(settings.opt("backupDays"), 7))
                 .put("wordBase", settings.optInt("wordBase", DEFAULT_WORD_BASE))
@@ -246,12 +320,24 @@ object CheckinCore {
         return result
     }
 
-    fun normalizeHours(record: JSONObject): JSONObject {
-        val hours = record.obj("sh").copyJson()
-        val sum = round(hours.namesList().sumOf { hours.getDouble(it) })
-        if (record.optDouble("h", 0.0) > sum) hours.put("其他", round(hours.optDouble("其他", 0.0) + record.getDouble("h") - sum))
-        return record.copyJson().put("sh", hours).put("h", round(hours.namesList().sumOf { hours.getDouble(it) }))
+    private fun normalizeHoursInPlace(record: JSONObject): JSONObject {
+        val hours = record.obj("sh")
+        var sum = 0.0
+        val keys = hours.keys()
+        while (keys.hasNext()) sum += hours.getDouble(keys.next())
+        sum = round(sum)
+        val total = record.optDouble("h", 0.0)
+        if (total > sum) {
+            hours.put("其他", round(hours.optDouble("其他", 0.0) + total - sum))
+            sum = 0.0
+            val recalc = hours.keys()
+            while (recalc.hasNext()) sum += hours.getDouble(recalc.next())
+            sum = round(sum)
+        }
+        return record.put("sh", hours).put("h", sum)
     }
+
+    fun normalizeHours(record: JSONObject): JSONObject = normalizeHoursInPlace(fastCopyObject(record))
 
     fun setHours(record: JSONObject, subject: Any?, value: Double): JSONObject {
         if (!text(subject, 200) || subject == "" || subject in dangerous) fail("科目名称无效")
@@ -297,11 +383,16 @@ object CheckinCore {
         (!truthy(state.opt("bk")) || (now - state.optDouble("bk", 0.0)) / 86_400_000 >= state.obj("settings").optInt("backupDays", 7))
 
     fun rollDate(selected: String, previous: String, current: String): String = if (selected == previous) current else selected
-    fun backupJSON(state: JSONObject): String = state.copyJson().apply {
-        remove("_recovery")
-        remove("_undo")
-        if (optJSONObject("cd") == null) put("cd", JSONObject())
-    }.toString()
+    fun backupJSON(state: JSONObject): String {
+        val shallow = JSONObject()
+        val keys = state.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (k != "_recovery" && k != "_undo") shallow.put(k, state.get(k))
+        }
+        if (shallow.optJSONObject("cd") == null) shallow.put("cd", JSONObject())
+        return shallow.toString()
+    }
 
     private data class IncomingPresence(
         val hasCf: Boolean,
