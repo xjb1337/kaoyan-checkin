@@ -32,7 +32,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -48,15 +50,34 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private var openTodaySignal by mutableIntStateOf(0)
+    private var openAiSignal by mutableIntStateOf(0)
+    private var openProgressSignal by mutableIntStateOf(0)
+
+    private fun handleWidgetIntent(intent: Intent?) {
+        when {
+            CheckinWidget.isOpenToday(intent) || CheckinWidget.isOpenFocusTimer(intent) -> {
+                openTodaySignal++
+                intent?.action = null
+            }
+            CheckinWidget.isOpenAi(intent) -> {
+                openAiSignal++
+                intent?.action = null
+            }
+            CheckinWidget.isOpenProgress(intent) -> {
+                openProgressSignal++
+                intent?.action = null
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
-        if (savedInstanceState == null && CheckinWidget.isOpenToday(intent)) {
-            openTodaySignal++
-            intent?.action = null
+        if (savedInstanceState == null) {
+            handleWidgetIntent(intent)
         }
         val themeFactory = ThemeViewModel.factory(application)
         val reminderFactory = ReminderViewModel.factory(application)
@@ -72,30 +93,29 @@ class MainActivity : ComponentActivity() {
             val ai: AiViewModel = viewModel(factory = aiFactory)
             WebTheme(theme = appearance.theme) {
                 val colors = webColors
-                SideEffect {
+                LaunchedEffect(colors.bg, colors.card, colors.dark) {
                     window.setBackgroundDrawable(ColorDrawable(colors.bg.toArgb()))
                     enableEdgeToEdge(
                         statusBarStyle = SystemBarStyle.auto(colors.bg.toArgb(), colors.bg.toArgb()) { colors.dark },
                         navigationBarStyle = SystemBarStyle.auto(colors.card.toArgb(), colors.card.toArgb()) { colors.dark },
                     )
                 }
-                CheckinApp(openTodaySignal, model, updates, appearance, reminder, timer, ai)
+                CheckinApp(openTodaySignal, openAiSignal, openProgressSignal, model, updates, appearance, reminder, timer, ai)
             }
         }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (CheckinWidget.isOpenToday(intent)) {
-            openTodaySignal++
-            intent.action = null
-        }
+        handleWidgetIntent(intent)
     }
 }
 
 @Composable
 private fun CheckinApp(
     openTodaySignal: Int,
+    openAiSignal: Int,
+    openProgressSignal: Int,
     model: CheckinViewModel,
     updates: UpdateViewModel,
     appearance: ThemeViewModel,
@@ -154,6 +174,12 @@ private fun CheckinApp(
     LaunchedEffect(openTodaySignal) {
         if (openTodaySignal > 0) { model.page = 0; model.selected = model.currentDay() }
     }
+    LaunchedEffect(openAiSignal) {
+        if (openAiSignal > 0) ai.openSheet()
+    }
+    LaunchedEffect(openProgressSignal) {
+        if (openProgressSignal > 0) model.page = 2
+    }
     UpdateDialog(updates, model::notify)
     if (ai.sheetOpen) {
         AiChatSheet(
@@ -163,7 +189,11 @@ private fun CheckinApp(
             onDismiss = { ai.closeSheet() },
         )
     }
-    LaunchedEffect(model) { model.events.collectLatest { notices.showSnackbar(it) } }
+    LaunchedEffect(model, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            model.events.collectLatest { notices.showSnackbar(it) }
+        }
+    }
     LaunchedEffect(model, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow { model.pendingUndo }.collectLatest { step ->
@@ -173,6 +203,7 @@ private fun CheckinApp(
                     model.dismissUndo(step.token)
                     return@collectLatest
                 }
+                notices.currentSnackbarData?.dismiss()
                 val result = withTimeoutOrNull(minOf(6_000L, remaining)) {
                     snackbar.showSnackbar(step.message, actionLabel = "撤销", duration = SnackbarDuration.Indefinite)
                 }
@@ -197,6 +228,7 @@ private fun CheckinApp(
         model.page = 1
     }
     val hasData = remember(model.state) { CheckinCore.hasData(model.state) }
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     Column(Modifier.fillMaxSize().background(c.bg).imePadding()
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         Header(model, onOpenAi = { ai.openSheet() })
@@ -279,7 +311,65 @@ private fun CheckinApp(
                 UndoSnackbarHost(snackbar, showScrim = false)
             }
         }
-        TabBar(model.page) { model.page = it }
+        if (timer.state.active && model.page != 0 && !imeVisible) {
+            FocusTimerMiniBar(
+                timer = timer,
+                onOpen = {
+                    model.page = 0
+                    model.selected = model.currentDay()
+                },
+            )
+        }
+        if (!imeVisible) {
+            TabBar(model.page) { model.page = it }
+        }
+    }
+}
+
+@Composable
+private fun FocusTimerMiniBar(timer: FocusTimerViewModel, onOpen: () -> Unit) {
+    val c = webColors
+    val s = timer.state
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(s.isRunning, s.sessionId, lifecycle) {
+        if (!s.isRunning) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                tick++
+                delay(1_000L)
+            }
+        }
+    }
+    val nowElapsed = remember(tick, s) { android.os.SystemClock.elapsedRealtime() }
+    val nowWall = remember(tick, s) { System.currentTimeMillis() }
+    val complete = s.isCountdownComplete(nowElapsed, nowWall)
+    val clock = formatTimerClock(s.displayMillis(nowElapsed, nowWall))
+    Column(Modifier.fillMaxWidth().background(c.card), horizontalAlignment = Alignment.CenterHorizontally) {
+        Divider()
+        Row(
+            Modifier.widthIn(max = 540.dp).fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onOpen)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Chip(
+                if (complete) "专注完成" else if (s.isRunning) "专注中" else "已暂停",
+                if (complete) c.green else if (s.isRunning) c.accent else c.orange,
+                if (complete) c.chipGreen else if (s.isRunning) c.chipBlue else c.chipOrange,
+            )
+            Text(s.subject, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.weight(1f))
+            Text(
+                clock,
+                color = if (complete) c.green else c.text,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+            )
+            Text("查看 ›", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -302,25 +392,27 @@ private fun Header(model: CheckinViewModel, onOpenAi: () -> Unit) {
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge,
                 color = c.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             if (model.ready) {
                 Text(if (remaining >= 0) "距初试 $remaining 天" else "初试已结束",
                     Modifier.widthIn(max = 140.dp).background(c.blue, androidx.compose.foundation.shape.CircleShape)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
-                    color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(
-                "AI",
-                color = c.accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
+            Box(
+                Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 36.dp)
                     .clip(androidx.compose.foundation.shape.CircleShape)
                     .background(c.chipBlue)
                     .clickable(role = Role.Button, onClick = onOpenAi)
                     .semantics { contentDescription = "打开 AI 助手" }
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            )
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("AI", color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
         }
         Divider()
     }

@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -22,24 +23,24 @@ data class WebColors(
     // Opaque brand color for controls with white text, including in dark mode.
     val blue: Color = Color(0xFF2563EB),
 ) {
-    val subjectBlue = Color(0xFF2563EB)
-    val progressHighlight = if (blue == subjectBlue) Color(0xFF60A5FA) else accent
-    val greenStrong = Color(0xFF059669)
-    val purple = Color(0xFF7C3AED)
-    val orange = Color(0xFFD97706)
-    val chipBlue = blue.copy(alpha = .12f)
-    val chipSubjectBlue = subjectBlue.copy(alpha = .12f)
-    val chipGreen = greenStrong.copy(alpha = .12f)
+    val subjectBlue = if (dark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+    val progressHighlight = if (blue == Color(0xFF2563EB)) Color(0xFF60A5FA) else accent
+    val greenStrong = if (dark) Color(0xFF34D399) else Color(0xFF047857)
+    val purple = if (dark) Color(0xFFA78BFA) else Color(0xFF6D28D9)
+    val orange = if (dark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val chipBlue = blue.copy(alpha = if (dark) .22f else .12f)
+    val chipSubjectBlue = subjectBlue.copy(alpha = .14f)
+    val chipGreen = greenStrong.copy(alpha = .14f)
     val chipOrange = orange.copy(alpha = .14f)
-    val chipRed = Color(0xFFDC2626).copy(alpha = .12f)
-    val chipPurple = purple.copy(alpha = .12f)
+    val chipRed = Color(0xFFDC2626).copy(alpha = if (dark) .20f else .12f)
+    val chipPurple = purple.copy(alpha = .14f)
 }
 
-// These are the existing website palette, unchanged for installations without a preference.
+// WCAG-AA refined website palette.
 private val LightWebColors = WebColors(
-    Color(0xFFF2F4F7), Color.White, Color(0xFF1F2937), Color(0xFF6B7280), Color(0xFFEEF0F3),
-    Color(0xFF2563EB), Color(0xFFEF4444), Color(0xFFD97706), Color(0xFF16A34A),
-    Color(0xFF2563EB), Color(0xFF059669), Color(0xFFD97706), Color(0xFFDC2626), Color(0xFF7C3AED), false,
+    Color(0xFFF2F4F7), Color.White, Color(0xFF1F2937), Color(0xFF5B6472), Color(0xFFE7EBF0),
+    Color(0xFF2563EB), Color(0xFFB91C1C), Color(0xFFB45309), Color(0xFF15803D),
+    Color(0xFF1D4ED8), Color(0xFF047857), Color(0xFFB45309), Color(0xFFB91C1C), Color(0xFF6D28D9), false,
 )
 private val DarkWebColors = WebColors(
     Color(0xFF0F1420), Color(0xFF1A2130), Color(0xFFE5E7EB), Color(0xFFB1BBCC), Color(0xFF263043),
@@ -103,9 +104,13 @@ fun WebTheme(theme: AppTheme = AppTheme.DEFAULT, darkTheme: Boolean = isSystemIn
         error = c.red, onError = if (c.dark) c.bg else Color.White,
         errorContainer = c.chipRed, onErrorContainer = c.red,
         outline = c.line, outlineVariant = c.line, scrim = Color.Black,
-        surfaceBright = c.card, surfaceDim = c.bg, surfaceContainer = c.card,
-        surfaceContainerHigh = c.card, surfaceContainerHighest = c.card,
-        surfaceContainerLow = c.card, surfaceContainerLowest = c.card,
+        surfaceBright = if (c.dark) lerp(c.card, Color.White, 0.08f) else c.card,
+        surfaceDim = c.bg,
+        surfaceContainer = c.card,
+        surfaceContainerHigh = if (c.dark) lerp(c.card, Color.White, 0.05f) else c.card,
+        surfaceContainerHighest = if (c.dark) lerp(c.card, Color.White, 0.09f) else c.card,
+        surfaceContainerLow = if (c.dark) lerp(c.bg, c.card, 0.6f) else c.card,
+        surfaceContainerLowest = c.bg,
     )
     val typography = Typography(
         bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp),

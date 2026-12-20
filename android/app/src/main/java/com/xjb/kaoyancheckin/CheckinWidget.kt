@@ -11,7 +11,10 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Paint
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
 import androidx.compose.ui.graphics.Color
@@ -24,12 +27,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONObject
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TOGGLE = "com.xjb.kaoyancheckin.WIDGET_TOGGLE"
 private const val MIDNIGHT = "com.xjb.kaoyancheckin.WIDGET_MIDNIGHT"
 private const val OPEN_TODAY = "com.xjb.kaoyancheckin.OPEN_TODAY"
+private const val OPEN_FOCUS_TIMER = "com.xjb.kaoyancheckin.OPEN_FOCUS_TIMER"
+private const val OPEN_AI = "com.xjb.kaoyancheckin.OPEN_AI"
+private const val OPEN_PROGRESS = "com.xjb.kaoyancheckin.OPEN_PROGRESS"
+
+private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 internal object WidgetRefresh {
     private fun alarmIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
@@ -39,17 +48,23 @@ internal object WidgetRefresh {
 
     fun schedule(context: Context) {
         if (AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, CheckinWidget::class.java)).isEmpty()) return
-        val alarm = context.getSystemService(AlarmManager::class.java)
+        val alarm = context.getSystemService(AlarmManager::class.java) ?: return
         val whenMillis = nextShanghaiMidnight(Instant.now()).toEpochMilli()
+        val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarm.canScheduleExactAlarms()
         try {
-            alarm.setExactAndAllowWhileIdle(AlarmManager.RTC, whenMillis, alarmIntent(context))
+            if (canExact) {
+                alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMillis, alarmIntent(context))
+            } else {
+                alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMillis, alarmIntent(context))
+            }
         } catch (_: SecurityException) {
-            // Devices may deny exact alarms; still request the closest available non-wakeup alarm.
-            alarm.setAndAllowWhileIdle(AlarmManager.RTC, whenMillis, alarmIntent(context))
+            alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMillis, alarmIntent(context))
         }
     }
 
-    fun cancel(context: Context) = context.getSystemService(AlarmManager::class.java).cancel(alarmIntent(context))
+    fun cancel(context: Context) {
+        context.getSystemService(AlarmManager::class.java)?.cancel(alarmIntent(context))
+    }
 }
 
 class CheckinWidget : AppWidgetProvider() {
@@ -58,14 +73,23 @@ class CheckinWidget : AppWidgetProvider() {
 
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         runCatching { WidgetRefresh.schedule(context) }
-        val pending = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            try { render(context, manager, ids) } finally { pending.finish() }
-        }
+        renderAsync(context, manager, ids)
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
-        onUpdate(context, manager, intArrayOf(id))
+        // Resize drag ticks only need a re-render, not repeated AlarmManager rescheduling.
+        renderAsync(context, manager, intArrayOf(id))
+    }
+
+    private fun renderAsync(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val pending = goAsync()
+        widgetScope.launch {
+            try {
+                withTimeoutOrNull(8_000L) { render(context, manager, ids) }
+            } finally {
+                pending.finish()
+            }
+        }
     }
 
     companion object {
@@ -81,11 +105,14 @@ class CheckinWidget : AppWidgetProvider() {
         }
 
         internal suspend fun render(context: Context, manager: AppWidgetManager, ids: IntArray) = renderMutex.withLock {
-            val snapshot = runCatching {
+            val snapshot = try {
                 val (state, _) = CheckinRepository.get(context).readParsed()
                 val plan = StudyPlan.cached(context)
                 widgetSnapshot(plan, state, CheckinCore.today())
-            }.getOrNull()
+            } catch (e: Exception) {
+                Log.e("CheckinWidget", "Failed to build widget snapshot", e)
+                null
+            }
             val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             ids.forEach { id ->
                 val options = manager.getAppWidgetOptions(id)
@@ -108,9 +135,6 @@ class CheckinWidget : AppWidgetProvider() {
         internal fun views(context: Context, widgetId: Int, snapshot: WidgetSnapshot?, width: Int, height: Int): RemoteViews {
             val theme = ThemeRepository(context).load()
             val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-            // Distinct host layout IDs force reinflation when a live process observes a night-mode change.
-            // Each host also carries both palettes; its resource-selected branch works after the provider
-            // process is killed and the launcher later reinflates the saved RemoteViews.
             val host = RemoteViews(context.packageName, if (night) R.layout.checkin_widget_host_dark else R.layout.checkin_widget_host_light)
             host.removeAllViews(R.id.widget_light)
             host.removeAllViews(R.id.widget_dark)
@@ -126,14 +150,19 @@ class CheckinWidget : AppWidgetProvider() {
             val c = paletteFor(theme, dark)
             val density = context.resources.displayMetrics.density
             val layout = widgetLayout(width, height, snapshot?.required ?: 2)
+            val showQuickBar = widgetShowsQuickBar(width, height) && snapshot != null && !layout.compact
+            val effectiveRows = if (showQuickBar) (layout.maxRows - 1).coerceAtLeast(2) else layout.maxRows
             val status = widgetStatus(snapshot)
             val views = RemoteViews(context.packageName, R.layout.checkin_widget)
-            val open = openTodayIntent(context)
-            val openIntent = PendingIntent.getActivity(context, widgetId, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val openIntent = PendingIntent.getActivity(
+                context, widgetId * 10, openTodayIntent(context),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
             views.setOnClickPendingIntent(R.id.widget_root, openIntent)
             views.setInt(R.id.widget_backdrop, "setColorFilter", c.card.toArgb())
-            views.setImageViewBitmap(R.id.widget_header_bg, WidgetArtwork.header(width, density, c, status, snapshot?.satisfied == true))
-            views.setImageViewBitmap(R.id.widget_streak_bg, WidgetArtwork.badge(density, c))
+            views.setInt(R.id.widget_header_bg, "setColorFilter", WidgetArtwork.headerTint(c))
+            views.setImageViewBitmap(R.id.widget_progress_strip, WidgetArtwork.progressStrip(c, status, snapshot?.satisfied == true))
+            views.setInt(R.id.widget_streak_bg, "setColorFilter", WidgetArtwork.pillTint(c))
             views.setTextViewText(R.id.widget_streak, snapshot?.let { "连续 ${it.streak} 天" } ?: "打开应用")
             val notice = WidgetNotice.peek(context)
             views.setTextViewText(R.id.widget_summary, notice ?: status.summary)
@@ -145,9 +174,18 @@ class CheckinWidget : AppWidgetProvider() {
             views.setTextColor(R.id.widget_streak, c.accent.toArgb())
             views.setTextColor(R.id.widget_empty, (if (snapshot == null) c.red else c.sub).toArgb())
             views.setViewVisibility(R.id.widget_title, if (layout.showTitle) View.VISIBLE else View.GONE)
+
+            val examDays = snapshot?.daysToExam
+            val showCountdown = width >= 300 && examDays != null && !layout.compact
+            views.setViewVisibility(R.id.widget_countdown, if (showCountdown) View.VISIBLE else View.GONE)
+            if (showCountdown && examDays != null) {
+                views.setTextViewText(R.id.widget_countdown, if (examDays >= 0) "余 ${examDays} 天" else "已初试")
+                views.setTextColor(R.id.widget_countdown, c.sub.toArgb())
+            }
+
             views.removeAllViews(R.id.widget_tasks)
             val allTasks = snapshot?.tasks.orEmpty()
-            val visibleTasks = if (layout.compact) emptyList() else allTasks.take(layout.columns * layout.maxRows)
+            val visibleTasks = if (layout.compact) emptyList() else allTasks.take(layout.columns * effectiveRows)
             val hiddenCount = if (layout.compact) 0 else (allTasks.size - visibleTasks.size).coerceAtLeast(0)
             views.setViewVisibility(R.id.widget_tasks, if (visibleTasks.isNotEmpty()) View.VISIBLE else View.GONE)
             views.setViewVisibility(R.id.widget_overflow, if (hiddenCount > 0) View.VISIBLE else View.GONE)
@@ -184,6 +222,32 @@ class CheckinWidget : AppWidgetProvider() {
                     views.addView(R.id.widget_tasks, row)
                 }
             }
+
+            views.setViewVisibility(R.id.widget_quick_bar, if (showQuickBar) View.VISIBLE else View.GONE)
+            if (showQuickBar) {
+                val quickTint = WidgetArtwork.quickButtonTint(c)
+                val accentArgb = c.accent.toArgb()
+                listOf(
+                    Triple(R.id.widget_action_today, R.id.widget_action_today_bg, R.id.widget_action_today_text),
+                    Triple(R.id.widget_action_focus, R.id.widget_action_focus_bg, R.id.widget_action_focus_text),
+                    Triple(R.id.widget_action_ai, R.id.widget_action_ai_bg, R.id.widget_action_ai_text),
+                ).forEachIndexed { idx, (btnId, bgId, textId) ->
+                    views.setInt(bgId, "setColorFilter", quickTint)
+                    views.setTextColor(textId, accentArgb)
+                    val actionIntent = when (idx) {
+                        0 -> openTodayIntent(context)
+                        1 -> openFocusTimerIntent(context)
+                        else -> openAiIntent(context)
+                    }
+                    views.setOnClickPendingIntent(
+                        btnId,
+                        PendingIntent.getActivity(
+                            context, widgetId * 10 + idx + 1, actionIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                        ),
+                    )
+                }
+            }
             return views
         }
 
@@ -191,7 +255,22 @@ class CheckinWidget : AppWidgetProvider() {
             Intent(context, MainActivity::class.java).setAction(OPEN_TODAY)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
+        internal fun openFocusTimerIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).setAction(OPEN_FOCUS_TIMER)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        internal fun openAiIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).setAction(OPEN_AI)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
+        internal fun openProgressIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).setAction(OPEN_PROGRESS)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+
         internal fun isOpenToday(intent: Intent?): Boolean = intent?.action == OPEN_TODAY
+        internal fun isOpenFocusTimer(intent: Intent?): Boolean = intent?.action == OPEN_FOCUS_TIMER
+        internal fun isOpenAi(intent: Intent?): Boolean = intent?.action == OPEN_AI
+        internal fun isOpenProgress(intent: Intent?): Boolean = intent?.action == OPEN_PROGRESS
     }
 }
 
@@ -202,33 +281,53 @@ class WidgetActionReceiver : BroadcastReceiver() {
         if (parts.size != 3) return
         val date = parts[1]
         val id = parts[2]
+        val key = "$date|$id"
+        val now = SystemClock.elapsedRealtime()
+        val prev = recentTaps.put(key, now)
+        if (prev != null && now - prev < TAP_DEBOUNCE_MS) return
+
         val pending = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        widgetScope.launch {
             try {
-                val plan = StudyPlan(JSONObject(context.assets.open("plan.json").bufferedReader().use { it.readText() }))
-                toggleWidgetTask(CheckinRepository.get(context), plan, date, id)
-                WidgetNotice.clear(context)
-            } catch (e: Exception) {
-                val msg = (e as? IllegalArgumentException)?.message?.takeIf { it.isNotBlank() }
-                    ?: "小组件未保存，请打开应用检查存档"
-                WidgetNotice.post(context, msg)
-            } finally {
-                try {
+                val finished = withTimeoutOrNull(8_000L) {
+                    try {
+                        val plan = StudyPlan.cached(context)
+                        toggleWidgetTask(CheckinRepository.get(context), plan, date, id)
+                        WidgetNotice.clear(context)
+                    } catch (e: Exception) {
+                        val msg = (e as? IllegalArgumentException)?.message?.takeIf { it.isNotBlank() }
+                            ?: "小组件未保存，请打开应用检查存档"
+                        WidgetNotice.post(context, msg)
+                    }
                     val manager = AppWidgetManager.getInstance(context)
                     val ids = manager.getAppWidgetIds(ComponentName(context, CheckinWidget::class.java))
                     if (ids.isNotEmpty()) CheckinWidget.render(context, manager, ids)
-                } finally {
-                    pending.finish()
                 }
+                if (finished == null) {
+                    WidgetNotice.post(context, "操作超时，请稍后重试")
+                }
+            } finally {
+                pending.finish()
             }
         }
+    }
+
+    companion object {
+        private const val TAP_DEBOUNCE_MS = 500L
+        private val recentTaps = ConcurrentHashMap<String, Long>()
     }
 }
 
 class WidgetClockReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action !in setOf(MIDNIGHT, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_DATE_CHANGED,
-                Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED)) return
+        if (intent.action !in setOf(
+                MIDNIGHT,
+                Intent.ACTION_BOOT_COMPLETED,
+                Intent.ACTION_MY_PACKAGE_REPLACED,
+                Intent.ACTION_DATE_CHANGED,
+                Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED,
+            )) return
         if (intent.action == MIDNIGHT || intent.action == Intent.ACTION_DATE_CHANGED) {
             runCatching { WidgetNotice.clear(context) }
         }

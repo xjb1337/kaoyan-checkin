@@ -21,7 +21,9 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
     private val preferences = app.getSharedPreferences("update_check", 0)
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
-    private var awaitingPermission = false
+    private var awaitingPermission: Boolean
+        get() = preferences.getBoolean("awaiting_permission", false)
+        set(value) { preferences.edit().putBoolean("awaiting_permission", value).apply() }
     private var verifiedFile by mutableStateOf<File?>(null)
     val hasVerifiedApk: Boolean get() = available != null && verifiedFile?.isFile == true
     var checking by mutableStateOf(false); private set
@@ -42,7 +44,9 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         val downloadedVersion = preferences.getInt("downloaded_version_code", 0)
         if (cachedApk.exists() && (downloadedVersion == 0 || downloadedVersion <= BuildConfig.VERSION_CODE)) {
             runCatching { cachedApk.delete() }
-            preferences.edit().remove("downloaded_version_code").apply()
+            preferences.edit().remove("downloaded_version_code").remove("awaiting_permission").apply()
+        } else if (cachedApk.isFile && downloadedVersion > BuildConfig.VERSION_CODE && verifiedFile == null) {
+            verifiedFile = cachedApk
         }
     }
 
@@ -109,7 +113,11 @@ internal class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun cancelDownload() { downloadJob?.cancel(); message = "已取消下载" }
+    fun cancelDownload() {
+        if (!downloading) return
+        downloadJob?.cancel()
+        message = "已取消下载"
+    }
     fun dismiss() { if (!downloading) dialogVisible = false }
 
     fun openPermissionSettings() {

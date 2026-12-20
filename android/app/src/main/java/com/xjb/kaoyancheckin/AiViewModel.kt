@@ -43,6 +43,10 @@ internal class AiViewModel(
         private set
 
     private var sendJob: Job? = null
+    private var chatGeneration = 0L
+    private var cleared = false
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val storeDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     fun openSheet() { sheetOpen = true }
     fun closeSheet() { sheetOpen = false }
@@ -149,6 +153,7 @@ internal class AiViewModel(
         val today = checkinModel.currentDay()
         val activeConfig = config
 
+        val generation = chatGeneration
         sendJob = viewModelScope.launch {
             try {
                 val systemPrompt = withContext(Dispatchers.Default) {
@@ -158,18 +163,24 @@ internal class AiViewModel(
                 val parsed = withContext(Dispatchers.Default) {
                     AiResponseParser.parse(rawReply, plan, stateSnapshot, today)
                 }
-                appendMessage(
-                    AiChatMessage(
-                        role = AiRole.ASSISTANT,
-                        content = parsed.reply,
-                        actions = parsed.actions,
-                    ),
-                )
+                if (!cleared && generation == chatGeneration) {
+                    appendMessage(
+                        AiChatMessage(
+                            role = AiRole.ASSISTANT,
+                            content = parsed.reply,
+                            actions = parsed.actions,
+                        ),
+                    )
+                }
             } catch (e: CancellationException) {
-                appendMessage(AiChatMessage(role = AiRole.ASSISTANT, content = "已取消请求。", error = true))
+                if (!cleared && generation == chatGeneration) {
+                    appendMessage(AiChatMessage(role = AiRole.ASSISTANT, content = "已取消请求。", error = true))
+                }
                 throw e
             } catch (e: Exception) {
-                appendMessage(AiChatMessage(role = AiRole.ASSISTANT, content = e.message ?: "请求失败", error = true))
+                if (!cleared && generation == chatGeneration) {
+                    appendMessage(AiChatMessage(role = AiRole.ASSISTANT, content = e.message ?: "请求失败", error = true))
+                }
             } finally {
                 isSending = false
                 sendJob = null
@@ -187,6 +198,14 @@ internal class AiViewModel(
                 if (action.id == actionId && action.status == AiActionStatus.PENDING) {
                     action.copy(selected = !action.selected)
                 } else action
+            })
+        }
+    }
+
+    fun setAllPendingActionsSelected(messageId: String, selected: Boolean) {
+        updateMessage(messageId) { msg ->
+            msg.copy(actions = msg.actions.map { action ->
+                if (action.status == AiActionStatus.PENDING) action.copy(selected = selected) else action
             })
         }
     }
@@ -236,22 +255,26 @@ internal class AiViewModel(
     }
 
     fun clearChat() {
+        chatGeneration++
         cancelSend()
         messages = emptyList()
-        chatStore.clear()
+        viewModelScope.launch(storeDispatcher) { runCatching { chatStore.clear() } }
     }
 
     private fun appendMessage(message: AiChatMessage) {
-        messages = (messages + message).takeLast(AiChatStore.MAX_MESSAGES)
-        chatStore.save(messages)
+        val next = (messages + message).takeLast(AiChatStore.MAX_MESSAGES)
+        messages = next
+        viewModelScope.launch(storeDispatcher) { runCatching { chatStore.save(next) } }
     }
 
     private fun updateMessage(messageId: String, transform: (AiChatMessage) -> AiChatMessage) {
-        messages = messages.map { if (it.id == messageId) transform(it) else it }
-        chatStore.save(messages)
+        val next = messages.map { if (it.id == messageId) transform(it) else it }
+        messages = next
+        viewModelScope.launch(storeDispatcher) { runCatching { chatStore.save(next) } }
     }
 
     override fun onCleared() {
+        cleared = true
         sendJob?.cancel()
         super.onCleared()
     }

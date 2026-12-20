@@ -650,7 +650,12 @@ internal fun StatsScreen(model: CheckinViewModel) {
     Section("近 8 周学习时长") {
         WeeklyHoursChart(calculations.weeks)
     }
-    Section("打卡热力图（计划全程）") { HeatMap(calculations.heatmap, model.today, model.plan.start) }
+    Section("打卡热力图（计划全程）") {
+        HeatMap(calculations.heatmap, model.today, model.plan.start, model.state) { date ->
+            model.selected = date
+            model.page = 0
+        }
+    }
     Section("数据健康") {
         val lastBackup = state.optLong("bk")
         val daysAgo = if (lastBackup > 0L) {
@@ -740,8 +745,18 @@ private fun WeeklyHoursChart(weeks: List<Pair<String, WeekStats>>) {
 }
 
 @Composable
-private fun HeatMap(heatmap: List<HeatmapWeek>, today: String, planStart: String) {
+private fun HeatMap(
+    heatmap: List<HeatmapWeek>,
+    today: String,
+    planStart: String,
+    state: JSONObject,
+    onJumpDate: (String) -> Unit,
+) {
     val c = webColors
+    val lowGreen = if (c.dark) Color(0xFF1F4D34) else Color(0xFF86D99C)
+    val midGreen = if (c.dark) Color(0xFF2E7D4F) else Color(0xFF34A853)
+    val highGreen = if (c.dark) Color(0xFF4ADE80) else Color(0xFF15803D)
+    var inspected by remember(today) { mutableStateOf<Pair<String, Int>?>(null) }
     val beforePlan = heatmap.isEmpty()
     if (beforePlan) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -777,10 +792,12 @@ private fun HeatMap(heatmap: List<HeatmapWeek>, today: String, planStart: String
                             Modifier.wrapContentWidth(Alignment.Start, unbounded = true), fontSize = 9.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false, color = c.sub)
                     }
                     week.completed.forEach { (date, completed) ->
-                        val color = when { date > today -> c.line.copy(alpha = .25f); completed == 0 -> c.line; completed <= 2 -> Color(0xFF86D99C); completed <= 4 -> Color(0xFF34A853); else -> Color(0xFF15803D) }
+                        val color = when { date > today -> c.line.copy(alpha = .25f); completed == 0 -> c.line; completed <= 2 -> lowGreen; completed <= 4 -> midGreen; else -> highGreen }
                         val shape = RoundedCornerShape(2.5.dp)
+                        val selectedCell = inspected?.first == date
                         Box(Modifier.size(11.dp).clip(shape).background(color)
-                            .then(if (date == planStart) Modifier.border(1.dp, c.accent, shape) else Modifier))
+                            .then(if (selectedCell || date == planStart) Modifier.border(1.dp, c.accent, shape) else Modifier)
+                            .then(if (date <= today) Modifier.clickable { inspected = date to completed } else Modifier))
                     }
                 }
             }
@@ -791,9 +808,35 @@ private fun HeatMap(heatmap: List<HeatmapWeek>, today: String, planStart: String
         }
     }
     Spacer(Modifier.height(8.dp))
+    inspected?.let { (date, completed) ->
+        val dayHours = state.obj("days").optJSONObject(date)?.optDouble("h", 0.0) ?: 0.0
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.bg)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                "${shortDate(date)} · 完成 $completed 项 · ${hours(dayHours)}h",
+                Modifier.weight(1f),
+                fontSize = 12.sp,
+                color = c.text,
+            )
+            Text(
+                "前往 ›",
+                color = c.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                    .clickable(role = Role.Button) { onJumpDate(date) }
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
         Text("少", fontSize = 10.5.sp, color = c.sub)
-        listOf(c.line, Color(0xFF86D99C), Color(0xFF34A853), Color(0xFF15803D)).forEach { color ->
+        listOf(c.line, lowGreen, midGreen, highGreen).forEach { color ->
             Box(Modifier.size(11.dp).clip(RoundedCornerShape(2.5.dp)).background(color))
         }
         Text("多", fontSize = 10.5.sp, color = c.sub)

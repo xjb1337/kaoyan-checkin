@@ -2,6 +2,7 @@
 -keep class com.xjb.kaoyancheckin.CheckinWidget { *; }
 -keep class com.xjb.kaoyancheckin.WidgetActionReceiver { *; }
 -keep class com.xjb.kaoyancheckin.WidgetClockReceiver { *; }
+-keep class com.xjb.kaoyancheckin.ReminderReceiver { *; }
 -keep class com.xjb.kaoyancheckin.CheckinApplication { *; }
 -keep class com.xjb.kaoyancheckin.MainActivity { *; }
 

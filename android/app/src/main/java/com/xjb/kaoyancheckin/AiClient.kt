@@ -1,6 +1,8 @@
 package com.xjb.kaoyancheckin
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -68,7 +70,10 @@ internal class OpenAiCompatibleClient(
         suspendCancellableCoroutine { continuation ->
             var connection: HttpURLConnection? = null
             continuation.invokeOnCancellation {
-                runCatching { connection?.disconnect() }
+                val toClose = connection
+                if (toClose != null) {
+                    CoroutineScope(Dispatchers.IO).launch { runCatching { toClose.disconnect() } }
+                }
             }
             try {
                 val conn = openConnection(url)
@@ -76,7 +81,7 @@ internal class OpenAiCompatibleClient(
                 conn.requestMethod = method
                 conn.connectTimeout = 15_000
                 conn.readTimeout = readTimeout
-                conn.instanceFollowRedirects = true
+                conn.instanceFollowRedirects = false
                 conn.setRequestProperty("Accept", "application/json")
                 conn.setRequestProperty("User-Agent", "KaoyanCheckin-Android/${BuildConfig.VERSION_NAME}")
                 if (apiKey.isNotEmpty()) {

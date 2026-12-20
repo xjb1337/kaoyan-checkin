@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
@@ -124,7 +125,14 @@ internal class ReminderRepository(context: Context) {
     }
 
     fun markBackupNotified(date: String) {
-        preferences.edit().putString(KEY_LAST_BACKUP_NOTIFIED, date).apply()
+        preferences.edit().putString(KEY_LAST_BACKUP_NOTIFIED, date).commit()
+    }
+
+    fun markTimerNotifiedIfNeeded(sessionId: Long): Boolean {
+        if (sessionId == 0L) return true
+        if (preferences.getLong(KEY_LAST_TIMER_NOTIFIED_SESSION, 0L) == sessionId) return false
+        preferences.edit().putLong(KEY_LAST_TIMER_NOTIFIED_SESSION, sessionId).apply()
+        return true
     }
 
     companion object {
@@ -133,6 +141,7 @@ internal class ReminderRepository(context: Context) {
         private const val KEY_HOUR = "hour"
         private const val KEY_MINUTE = "minute"
         private const val KEY_LAST_BACKUP_NOTIFIED = "last_backup_notified"
+        private const val KEY_LAST_TIMER_NOTIFIED_SESSION = "last_timer_notified_session"
     }
 }
 
@@ -284,6 +293,9 @@ internal object ReminderScheduler {
                 scheduleTimerEnd(context, System.currentTimeMillis() + remaining, timer.sessionId, timer.subject, timer.targetMinutes)
             } else {
                 cancelTimerEnd(context)
+                if (ReminderRepository(context).markTimerNotifiedIfNeeded(timer.sessionId)) {
+                    CheckinNotifications.notifyTimerFinished(context, timer.subject, timer.targetMinutes)
+                }
             }
         } else {
             cancelTimerEnd(context)
@@ -303,25 +315,27 @@ class ReminderReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val repo = ReminderRepository(context)
-                val settings = repo.load()
-                if (!settings.enabled) return@launch
-                val today = CheckinCore.today()
-                val nowMillis = System.currentTimeMillis()
-                runCatching {
-                    val raw = CheckinRepository.get(context).read()
-                    val state = if (raw == null) CheckinCore.emptyState() else CheckinCore.parseBackupDocument(raw)
-                    val plan = StudyPlan(JSONObject(context.assets.open("plan.json").bufferedReader().use { it.readText() }))
-                    val decision = evaluateReminder(plan, state, today, nowMillis, settings.lastBackupNotifiedDate)
-                    if (decision.notifyDaily) {
-                        CheckinNotifications.notifyDaily(context, decision.remainingMinimum, decision.streak)
+                withTimeoutOrNull(8_000L) {
+                    val repo = ReminderRepository(context)
+                    val settings = repo.load()
+                    if (!settings.enabled) return@withTimeoutOrNull
+                    val today = CheckinCore.today()
+                    val nowMillis = System.currentTimeMillis()
+                    runCatching {
+                        val raw = CheckinRepository.get(context).read()
+                        val state = if (raw == null) CheckinCore.emptyState() else CheckinCore.parseBackupDocument(raw)
+                        val plan = StudyPlan.cached(context)
+                        val decision = evaluateReminder(plan, state, today, nowMillis, settings.lastBackupNotifiedDate)
+                        if (decision.notifyDaily) {
+                            CheckinNotifications.notifyDaily(context, decision.remainingMinimum, decision.streak)
+                        }
+                        if (decision.notifyBackup) {
+                            CheckinNotifications.notifyBackup(context, decision.backupDaysAgo)
+                            repo.markBackupNotified(today)
+                        }
                     }
-                    if (decision.notifyBackup) {
-                        CheckinNotifications.notifyBackup(context, decision.backupDaysAgo)
-                        repo.markBackupNotified(today)
-                    }
+                    ReminderScheduler.scheduleDaily(context, repo.load())
                 }
-                ReminderScheduler.scheduleDaily(context, repo.load())
             } finally {
                 pending.finish()
             }

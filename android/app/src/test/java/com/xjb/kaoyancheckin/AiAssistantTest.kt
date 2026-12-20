@@ -230,4 +230,26 @@ class AiAssistantTest {
         assertTrue(prompt.contains("\"todayTasks\""))
         assertTrue(prompt.contains("set_word_settings"))
     }
+
+    @Test
+    fun weeklyActionsNormalizeToMondayAndAdjustWordsRejectsMalformedInput() {
+        val state = CheckinCore.emptyState()
+        // 2026-11-11 is Wednesday; its Monday is 2026-11-09.
+        val weekAction = AiProposedAction(
+            type = "update_week_goal",
+            params = JSONObject().put("week", "2026-11-11").put("index", 0).put("text", "完成生理第5章"),
+            summary = "更新周目标",
+        )
+        val badWordsAction = AiProposedAction(
+            type = "adjust_words",
+            params = JSONObject().put("date", "2026-11-10").put("newDelta", "fifty"),
+            summary = "调整单词",
+        )
+        val result = AiActionExecutor.applyBatch(state, plan, "2026-11-11", listOf(weekAction, badWordsAction))
+        assertTrue(result.outcomes[0].success)
+        assertFalse(result.outcomes[1].success)
+        val weeks = result.state!!.obj("weeks")
+        assertNull(weeks.optJSONObject("2026-11-11"))
+        assertEquals("完成生理第5章", weeks.obj("2026-11-09").arr("must").optString(0))
+    }
 }
