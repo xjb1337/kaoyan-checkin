@@ -329,7 +329,7 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
 
     /** Commit focus timer duration to its explicit startDate (never rolled forward across midnight). */
     fun recordTimerHours(date: String, subject: String, addedHours: Double, minutes: Int): Boolean {
-        if (addedHours <= 0.0) return false
+        if (addedHours <= 0.0 || !ready || loadError.isNotEmpty()) return false
         val current = currentDay()
         val target = if (CheckinCore.validDate(date) && date <= current) date else current
         val existingTotal = state.obj("days").optJSONObject(target)?.optDouble("h", 0.0) ?: 0.0
@@ -347,6 +347,49 @@ class CheckinViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         return true
+    }
+
+    /** Async commit that verifies 24h cap on fresh post-flush state and only resolves true after DB persistence succeeds. */
+    fun recordTimerHoursAsync(
+        date: String,
+        subject: String,
+        addedHours: Double,
+        minutes: Int,
+        onResult: (Boolean) -> Unit,
+    ) {
+        if (addedHours <= 0.0 || !ready || loadError.isNotEmpty()) {
+            if (loadError.isNotEmpty()) notify("存档异常，无法写入")
+            onResult(false)
+            return
+        }
+        val current = currentDay()
+        val target = if (CheckinCore.validDate(date) && date <= current) date else current
+        flushDraft(DraftField.Hours(target, subject))
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            var capExceeded = false
+            val ok = commitChange { fresh ->
+                val existingTotal = fresh.obj("days").optJSONObject(target)?.optDouble("h", 0.0) ?: 0.0
+                if (existingTotal + addedHours > 24.0001) {
+                    capExceeded = true
+                    return@commitChange null
+                }
+                editDayRecord(fresh, target, current, now) { day ->
+                    val value = (day.obj("sh").optDouble(subject, 0.0) + addedHours).coerceAtLeast(0.0)
+                    val updated = CheckinCore.setHours(day, subject, value)
+                    day.put("h", updated.get("h")).put("sh", updated.get("sh"))
+                }
+            }
+            if (capExceeded) {
+                notify("一天的学习时长不能超过 24 小时")
+                onResult(false)
+            } else if (ok) {
+                notify("已计入 $subject ${minutes} 分钟（+${hours(addedHours)}h）")
+                onResult(true)
+            } else {
+                onResult(false)
+            }
+        }
     }
 
     fun stage(raw: String) {

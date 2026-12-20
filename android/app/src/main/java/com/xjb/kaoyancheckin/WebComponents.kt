@@ -3,6 +3,10 @@ package com.xjb.kaoyancheckin
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,8 +36,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -116,13 +122,27 @@ internal fun WebButton(
 @Composable
 internal fun RoundCheck(checked: Boolean) {
     val c = webColors
+    val fillColor by animateColorAsState(if (checked) c.blue else Color.Transparent, label = "checkFill")
+    val borderColor by animateColorAsState(
+        if (checked && !c.dark) c.blue else if (checked) c.accent else lerp(c.sub, c.line, 0.45f),
+        label = "checkBorder",
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "checkScale",
+    )
     Canvas(Modifier.size(22.dp)) {
         val stroke = 2.dp.toPx()
-        drawCircle(if (checked) c.blue else Color.Transparent)
-        drawCircle(if (checked && !c.dark) c.blue else if (checked) c.accent else lerp(c.sub, c.line, 0.45f), style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
-        if (checked) {
-            drawLine(Color.White, Offset(size.width * .25f, size.height * .52f), Offset(size.width * .43f, size.height * .70f), strokeWidth = stroke, cap = StrokeCap.Round)
-            drawLine(Color.White, Offset(size.width * .43f, size.height * .70f), Offset(size.width * .77f, size.height * .31f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawCircle(fillColor)
+        drawCircle(borderColor, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+        if (checkScale > 0.05f) {
+            val s = checkScale.coerceAtMost(1.08f)
+            val cx = size.width * .5f
+            val cy = size.height * .5f
+            fun pt(fx: Float, fy: Float) = Offset(cx + (size.width * fx - cx) * s, cy + (size.height * fy - cy) * s)
+            drawLine(Color.White, pt(.25f, .52f), pt(.43f, .70f), strokeWidth = stroke, cap = StrokeCap.Round)
+            drawLine(Color.White, pt(.43f, .70f), pt(.77f, .31f), strokeWidth = stroke, cap = StrokeCap.Round)
         }
     }
 }
@@ -130,7 +150,8 @@ internal fun RoundCheck(checked: Boolean) {
 @Composable
 internal fun Chip(text: String, color: Color, background: Color, modifier: Modifier = Modifier) {
     Text(text, modifier.clip(CircleShape).background(background).padding(horizontal = 8.dp, vertical = 2.dp),
-        color = color, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, lineHeight = 16.sp, maxLines = 1)
+        color = color, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, lineHeight = 16.sp,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @Composable
@@ -138,9 +159,13 @@ internal fun TaskRow(label: String, checked: Boolean, enabled: Boolean = true, t
                      minimum: Boolean = false, onDelete: (() -> Unit)? = null,
                      trailing: (@Composable RowScope.() -> Unit)? = null, onChange: () -> Unit) {
     val c = webColors
+    val haptic = LocalHapticFeedback.current
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).heightIn(min = 56.dp)
-            .toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = { onChange() })
+            .toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onChange()
+            })
             .padding(horizontal = 2.dp, vertical = 10.dp), verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.padding(top = 2.dp)) { RoundCheck(checked) }
@@ -355,8 +380,13 @@ internal fun Banner(text: String, type: String = "warn", action: (@Composable Ro
 
 @Composable
 internal fun ProgressBar(progress: Float, modifier: Modifier = Modifier, height: androidx.compose.ui.unit.Dp = 6.dp) {
+    val animated by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "progressFill",
+    )
     Box(modifier.fillMaxWidth().height(height).clip(CircleShape).background(webColors.line)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f))
+        Box(Modifier.fillMaxHeight().fillMaxWidth(animated)
             .background(Brush.horizontalGradient(listOf(webColors.blue, webColors.progressHighlight)), CircleShape))
     }
 }
@@ -397,7 +427,7 @@ internal fun SegmentedBar(options: List<String>, selected: Int, onSelect: (Int) 
                 contentAlignment = Alignment.Center,
             ) {
                 Text(label, fontSize = 13.5.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    color = if (active) Color.White else c.sub, maxLines = 1)
+                    color = if (active) Color.White else c.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -411,7 +441,7 @@ internal fun SummaryMetric(value: String, label: String, color: Color, modifier:
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1)
-        Text(label, fontSize = 11.sp, color = c.sub, maxLines = 1)
+        Text(value, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, fontSize = 11.sp, color = c.sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

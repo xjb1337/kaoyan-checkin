@@ -17,8 +17,14 @@ internal data class PlannedSubject(
     val difference: Int get() = done - expected
 }
 
-internal fun plannedSubjects(plan: StudyPlan, state: JSONObject, today: String): List<PlannedSubject> =
-    plan.subjects.map { base ->
+internal fun plannedSubjects(
+    plan: StudyPlan,
+    state: JSONObject,
+    today: String,
+    precomputedForecasts: List<SubjectForecast>? = null,
+): List<PlannedSubject> {
+    val parsedToday = LocalDate.parse(today)
+    return plan.subjects.mapIndexed { idx, base ->
         val subject = plan.subjectWindow(base, state)
         val start = subject.getString("s")
         val end = subject.getString("e")
@@ -29,9 +35,10 @@ internal fun plannedSubjects(plan: StudyPlan, state: JSONObject, today: String):
             today >= end -> total
             else -> floor(daysBetween(start, today).toDouble() / daysBetween(start, end).coerceAtLeast(1) * total).toInt()
         }
-        val forecast = forecastSubject(subject, state, LocalDate.parse(today))
+        val forecast = precomputedForecasts?.getOrNull(idx) ?: forecastSubject(subject, state, parsedToday)
         PlannedSubject(subject, done, total, expected, today < start && done == 0, chapterEstimate(forecast))
     }
+}
 
 internal fun formatUnstartedSubjects(subjects: List<PlannedSubject>): String? =
     subjects.filter { it.upcoming }.takeIf { it.isNotEmpty() }?.joinToString("、", prefix = "未开始：") {
@@ -52,9 +59,10 @@ internal data class ProgressCalculations(
 internal fun rememberProgressCalculations(plan: StudyPlan, state: JSONObject, today: String): ProgressCalculations =
     remember(plan, state, today) {
         val date = LocalDate.parse(today)
+        val forecasts = plan.subjects.map { forecastSubject(plan.subjectWindow(it, state), state, date) }
         ProgressCalculations(wordProgress(state, today), forecastWords(state, date, exam = LocalDate.parse(plan.exam(state))),
-            plan.subjects.map { forecastSubject(plan.subjectWindow(it, state), state, date) }, forecastHours(state, plan, date),
-            plannedSubjects(plan, state, today), state.arr("scores").values().filterIsInstance<JSONObject>().sortedBy { it.getString("d") })
+            forecasts, forecastHours(state, plan, date),
+            plannedSubjects(plan, state, today, forecasts), state.arr("scores").values().filterIsInstance<JSONObject>().sortedBy { it.getString("d") })
     }
 
 @Composable

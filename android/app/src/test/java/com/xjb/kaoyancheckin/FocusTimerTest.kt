@@ -115,4 +115,44 @@ class FocusTimerTest {
         assertFalse(vm.state.active)
         assertEquals(Triple("2026-11-10", "英语", 0.5), committed)
     }
+
+    @Test fun clockAnomalyPersistsAfterDismissAndAsyncFailurePreservesSession() {
+        var elapsed = 50_000L
+        var wall = 1_700_000_000_000L
+        val vm = FocusTimerViewModel(
+            app = app,
+            elapsedClock = { elapsed },
+            wallClock = { wall },
+            scheduleCountdown = { _, _, _, _, _ -> },
+            cancelCountdown = { },
+        )
+        vm.start("2026-11-10", "西综")
+        val firstSessionId = vm.state.sessionId
+
+        // Simulate device reboot: elapsedRealtime resets below runningSinceElapsed.
+        elapsed = 500L
+        wall += 20 * 60_000L
+        vm.finishAsync(onCommit = { _, _, _, _, cb -> cb(true) }, onTooShort = { fail("should require confirm") })
+        assertNotNull(vm.pendingConfirm)
+        assertTrue(vm.state.hasClockAnomaly)
+
+        // Dismissing confirmation and tapping finish again must STILL require confirmation.
+        vm.dismissConfirm()
+        assertNull(vm.pendingConfirm)
+        vm.finishAsync(onCommit = { _, _, _, _, _ -> fail("must not auto-commit anomalous session") }, onTooShort = { fail() })
+        assertNotNull(vm.pendingConfirm)
+
+        // Failed async DB write must NOT discard the active session.
+        vm.confirmCommitAsync(20) { _, _, _, _, cb -> cb(false) }
+        assertTrue(vm.state.active)
+
+        // Successful async DB write discards the session.
+        vm.confirmCommitAsync(20) { _, _, _, _, cb -> cb(true) }
+        assertFalse(vm.state.active)
+
+        // Starting again at the same/earlier wall clock must yield a strictly greater monotonic sessionId.
+        wall -= 5_000L
+        vm.start("2026-11-10", "英语")
+        assertTrue(vm.state.sessionId > firstSessionId)
+    }
 }

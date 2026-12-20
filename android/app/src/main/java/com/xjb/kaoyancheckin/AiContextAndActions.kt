@@ -459,7 +459,9 @@ internal object AiResponseParser {
                 )
             }
             "update_week_goal" -> {
-                val week = raw.optString("week").ifBlank { StudyPlan.monday(today) }
+                val rawWeek = raw.optString("week").ifBlank { StudyPlan.monday(today) }
+                if (!CheckinCore.validDate(rawWeek)) return null
+                val week = StudyPlan.monday(rawWeek)
                 val idx = raw.optInt("index", -1)
                 if (idx !in 0..2) return null
                 val hasText = raw.has("text") && !raw.isNull("text")
@@ -478,7 +480,9 @@ internal object AiResponseParser {
                 )
             }
             "add_week_extra_task" -> {
-                val week = raw.optString("week").ifBlank { StudyPlan.monday(today) }
+                val rawWeek = raw.optString("week").ifBlank { StudyPlan.monday(today) }
+                if (!CheckinCore.validDate(rawWeek)) return null
+                val week = StudyPlan.monday(rawWeek)
                 val name = raw.optString("name").trim()
                 if (name.isEmpty()) return null
                 AiProposedAction(
@@ -490,7 +494,9 @@ internal object AiResponseParser {
                 )
             }
             "update_week_review" -> {
-                val week = raw.optString("week").ifBlank { StudyPlan.monday(today) }
+                val rawWeek = raw.optString("week").ifBlank { StudyPlan.monday(today) }
+                if (!CheckinCore.validDate(rawWeek)) return null
+                val week = StudyPlan.monday(rawWeek)
                 val text = raw.optString("text")
                 AiProposedAction(
                     type = type,
@@ -789,14 +795,21 @@ internal object AiActionExecutor {
                 val hasNew = p.has("newDelta") && !p.isNull("newDelta")
                 val hasReview = p.has("reviewDelta") && !p.isNull("reviewDelta")
                 require(hasNew || hasReview) { "缺少单词增减量" }
+                fun strictDelta(key: String, label: String): Int {
+                    val v = p.opt(key)
+                    require(v is Number) { "${label}增减量须为 -2000 至 2000 的整数" }
+                    val d = v.toDouble()
+                    require(d.isFinite() && d == d.toInt().toDouble() && v.toInt() in -2000..2000) {
+                        "${label}增减量须为 -2000 至 2000 的整数"
+                    }
+                    return v.toInt()
+                }
+                val newDelta = if (hasNew) strictDelta("newDelta", "新词") else 0
+                val reviewDelta = if (hasReview) strictDelta("reviewDelta", "复习词") else 0
                 editDayRecord(state, date, today, now) { day ->
                     val w = day.obj("w")
-                    if (hasNew) {
-                        w.put("n", (w.optInt("n", 0) + p.optInt("newDelta")).coerceIn(0, 2000))
-                    }
-                    if (hasReview) {
-                        w.put("r", (w.optInt("r", 0) + p.optInt("reviewDelta")).coerceIn(0, 2000))
-                    }
+                    if (hasNew) w.put("n", (w.optInt("n", 0) + newDelta).coerceIn(0, 2000))
+                    if (hasReview) w.put("r", (w.optInt("r", 0) + reviewDelta).coerceIn(0, 2000))
                     day.put("w", w)
                 }
             }
@@ -866,8 +879,10 @@ internal object AiActionExecutor {
                 state.put("scores", state.arr("scores").put(entry))
             }
             "update_week_goal" -> {
-                val week = p.optString("week").ifBlank { StudyPlan.monday(today) }
-                require(CheckinCore.validDate(week) && week <= StudyPlan.monday(today)) { "未来周目标只读" }
+                val rawWeek = p.optString("week").ifBlank { StudyPlan.monday(today) }
+                require(CheckinCore.validDate(rawWeek)) { "周日期无效" }
+                val week = StudyPlan.monday(rawWeek)
+                require(week <= StudyPlan.monday(today)) { "未来周目标只读" }
                 val idx = p.optInt("index", -1)
                 require(idx in 0..2) { "周目标序号须为 0–2" }
                 val weeks = state.obj("weeks")
@@ -887,8 +902,10 @@ internal object AiActionExecutor {
                 state.put("weeks", weeks)
             }
             "add_week_extra_task" -> {
-                val week = p.optString("week").ifBlank { StudyPlan.monday(today) }
-                require(CheckinCore.validDate(week) && week <= StudyPlan.monday(today)) { "未来周目标只读" }
+                val rawWeek = p.optString("week").ifBlank { StudyPlan.monday(today) }
+                require(CheckinCore.validDate(rawWeek)) { "周日期无效" }
+                val week = StudyPlan.monday(rawWeek)
+                require(week <= StudyPlan.monday(today)) { "未来周目标只读" }
                 val name = p.optString("name").trim()
                 require(name.isNotEmpty() && name.length <= 200) { "任务名须为 1–200 字" }
                 val weeks = state.obj("weeks")
@@ -900,8 +917,10 @@ internal object AiActionExecutor {
                 state.put("weeks", weeks)
             }
             "update_week_review" -> {
-                val week = p.optString("week").ifBlank { StudyPlan.monday(today) }
-                require(CheckinCore.validDate(week) && week <= StudyPlan.monday(today)) { "未来周目标只读" }
+                val rawWeek = p.optString("week").ifBlank { StudyPlan.monday(today) }
+                require(CheckinCore.validDate(rawWeek)) { "周日期无效" }
+                val week = StudyPlan.monday(rawWeek)
+                require(week <= StudyPlan.monday(today)) { "未来周目标只读" }
                 val weeks = state.obj("weeks")
                 val record = weeks.optJSONObject(week) ?: StudyPlan.week()
                 record.put("review", p.optString("text")).put("u", now)

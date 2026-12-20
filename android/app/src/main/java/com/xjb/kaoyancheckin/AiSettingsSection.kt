@@ -37,19 +37,33 @@ internal fun AiSettingsSection(
     var model by rememberSaveable(ai.config.model) { mutableStateOf(ai.config.model) }
     var revealKey by rememberSaveable { mutableStateOf(false) }
     var modelsMenuOpen by remember { mutableStateOf(false) }
+    var pendingModelsMenu by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    val hasUnsavedChanges = baseUrl.trim() != ai.config.baseUrl ||
+        apiKey.trim() != ai.config.apiKey ||
+        model.trim() != ai.config.model
+
+    LaunchedEffect(ai.isLoadingModels, ai.availableModels) {
+        if (!ai.isLoadingModels && pendingModelsMenu) {
+            pendingModelsMenu = false
+            if (ai.availableModels.isNotEmpty()) modelsMenuOpen = true
+        }
+    }
 
     val badgeText = when {
+        hasUnsavedChanges -> "未保存"
         ai.config.isConfigured && ai.config.isCleartextHttp -> "HTTP 明文"
         ai.config.isConfigured -> "已配置"
         else -> "未配置"
     }
     val badgeColor = when {
+        hasUnsavedChanges -> c.orange
         ai.config.isConfigured && ai.config.isCleartextHttp -> c.orange
         ai.config.isConfigured -> c.green
         else -> c.sub
     }
     val badgeBg = when {
+        hasUnsavedChanges -> c.chipOrange
         ai.config.isConfigured && ai.config.isCleartextHttp -> c.chipOrange
         ai.config.isConfigured -> c.chipGreen
         else -> c.bg
@@ -102,8 +116,8 @@ internal fun AiSettingsSection(
                     WebButton(
                         if (ai.isLoadingModels) "拉取中" else "拉取模型",
                         {
+                            pendingModelsMenu = true
                             ai.fetchModels(baseUrl, apiKey)
-                            modelsMenuOpen = true
                         },
                         enabled = !ai.isLoadingModels && baseUrl.isNotBlank(),
                     )

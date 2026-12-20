@@ -25,7 +25,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -150,10 +158,12 @@ internal fun TodayScreen(
                 Chip("开营", webColors.accent, webColors.chipBlue)
             }
         }
-        val minimumIds = phase.arr("tasks").values().filterIsInstance<JSONObject>().filter { it.optInt("min") == 1 }.map { it.optString("id") }.toSet()
-        val ordered = tasks.sortedByDescending { it.id in minimumIds }
-        val minimumTasks = ordered.filter { it.id in minimumIds }
-        val optionalTasks = ordered.filterNot { it.id in minimumIds }
+        val haptic = LocalHapticFeedback.current
+        val (minimumIds, minimumTasks, optionalTasks) = remember(phase, tasks) {
+            val mins = phase.arr("tasks").values().filterIsInstance<JSONObject>()
+                .filter { it.optInt("min") == 1 }.map { it.optString("id") }.toSet()
+            Triple(mins, tasks.filter { it.id in mins }, tasks.filterNot { it.id in mins })
+        }
         @Composable
         fun renderTask(task: StudyTask) {
             val deletable = task.id.startsWith("c:") || task.id.startsWith("r:")
@@ -163,7 +173,10 @@ internal fun TodayScreen(
                     Box(Modifier.heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(webColors.chipBlue)
-                        .clickable(role = Role.Button) { model.adjustHours(date, task.tag, 0.5) }
+                        .clickable(role = Role.Button) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            model.adjustHours(date, task.tag, 0.5)
+                        }
                         .semantics { contentDescription = "${task.tag}增加0.5小时" }
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                         contentAlignment = Alignment.Center) {
@@ -195,7 +208,10 @@ internal fun TodayScreen(
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .background(webColors.bg)
                                                 .border(1.dp, webColors.line, RoundedCornerShape(6.dp))
-                                                .clickable(role = Role.Button) { model.adjustWords(date, field, delta) }
+                                                .clickable(role = Role.Button) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    model.adjustWords(date, field, delta)
+                                                }
                                                 .semantics { contentDescription = "$label 增加 $delta" }
                                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                                                 contentAlignment = Alignment.Center) {
@@ -349,22 +365,15 @@ private fun FocusTimerPanel(
     enabled: Boolean,
 ) {
     val c = webColors
+    val haptic = LocalHapticFeedback.current
     val timerState = timer.state
     if (!timerState.active && (!isToday || !enabled)) return
-    var tick by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(timerState.isRunning, timerState.sessionId) {
-        if (!timerState.isRunning) return@LaunchedEffect
-        while (true) {
-            tick++
-            delay(500L)
-        }
-    }
-    val nowElapsed = remember(tick, timerState) { SystemClock.elapsedRealtime() }
-    val nowWall = remember(tick, timerState) { System.currentTimeMillis() }
     val shape = RoundedCornerShape(12.dp)
     if (timerState.active) {
-        val complete = timerState.isCountdownComplete(nowElapsed, nowWall)
-        val display = timerState.displayMillis(nowElapsed, nowWall)
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        var complete by remember(timerState) {
+            mutableStateOf(timerState.isCountdownComplete(SystemClock.elapsedRealtime(), System.currentTimeMillis()))
+        }
         val modeLabel = if (timerState.mode == TimerMode.COUNTDOWN) "${timerState.targetMinutes} 分钟" else "正计时"
         Column(
             Modifier.fillMaxWidth().clip(shape).background(c.bg)
@@ -381,19 +390,18 @@ private fun FocusTimerPanel(
                     Chip(shortDate(timerState.startDate), c.sub, c.card)
                 }
                 Spacer(Modifier.weight(1f))
-                Text(
-                    formatTimerClock(display),
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (complete) c.green else c.text,
-                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                )
+                FocusTimerClockRing(timerState, lifecycle) { isDone ->
+                    if (isDone != complete) complete = isDone
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!complete) {
                     WebButton(
                         if (timerState.isRunning) "暂停" else "继续",
-                        { if (timerState.isRunning) timer.pause() else timer.resume() },
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (timerState.isRunning) timer.pause() else timer.resume()
+                        },
                         Modifier.weight(1f),
                         primary = !timerState.isRunning,
                     )
@@ -401,9 +409,10 @@ private fun FocusTimerPanel(
                 WebButton(
                     if (complete) "计入时长" else "结束并计入",
                     {
-                        timer.finish(
-                            onCommit = { startDate, subject, addedHours, minutes ->
-                                model.recordTimerHours(startDate, subject, addedHours, minutes)
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        timer.finishAsync(
+                            onCommit = { startDate, subject, addedHours, minutes, onResult ->
+                                model.recordTimerHoursAsync(startDate, subject, addedHours, minutes, onResult)
                             },
                             onTooShort = { model.notify("不足 1 分钟，未计入时长") },
                         )
@@ -444,9 +453,63 @@ private fun FocusTimerPanel(
                         TimerPill(subject, selectedSubject == subject) { timer.selectSubject(subject) }
                     }
                 }
-                WebButton("开始计时", { timer.start(model.today, selectedSubject) }, primary = true)
+                WebButton("开始计时", {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    timer.start(model.today, selectedSubject)
+                }, primary = true)
             }
         }
+    }
+}
+
+/** Isolated 1-second ticker + compact progress ring so buttons and chips never recompose on tick. */
+@Composable
+private fun FocusTimerClockRing(
+    timerState: FocusTimerState,
+    lifecycle: Lifecycle,
+    onCompleteChange: (Boolean) -> Unit,
+) {
+    val c = webColors
+    var tick by remember(timerState.sessionId) { mutableLongStateOf(0L) }
+    LaunchedEffect(timerState.isRunning, timerState.sessionId, lifecycle) {
+        if (!timerState.isRunning) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                tick++
+                delay(1_000L)
+            }
+        }
+    }
+    val nowElapsed = remember(tick, timerState) { SystemClock.elapsedRealtime() }
+    val nowWall = remember(tick, timerState) { System.currentTimeMillis() }
+    val complete = timerState.isCountdownComplete(nowElapsed, nowWall)
+    LaunchedEffect(complete) { onCompleteChange(complete) }
+    val display = timerState.displayMillis(nowElapsed, nowWall)
+    val ringProgress = if (timerState.mode == TimerMode.COUNTDOWN) {
+        val target = (timerState.targetMinutes.coerceAtLeast(1) * 60_000L).toFloat()
+        (timerState.computeElapsed(nowElapsed, nowWall).elapsedMillis / target).coerceIn(0f, 1f)
+    } else {
+        ((display % 60_000L) / 60_000f).coerceIn(0f, 1f)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Canvas(Modifier.size(24.dp)) {
+            val stroke = 3.dp.toPx()
+            drawCircle(c.line, style = Stroke(stroke))
+            drawArc(
+                color = if (complete) c.green else c.accent,
+                startAngle = -90f,
+                sweepAngle = 360f * ringProgress,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
+        Text(
+            formatTimerClock(display),
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (complete) c.green else c.text,
+            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+        )
     }
 }
 
@@ -455,7 +518,7 @@ private fun TimerPill(label: String, selected: Boolean, onClick: () -> Unit) {
     val c = webColors
     val shape = RoundedCornerShape(9.dp)
     Box(
-        Modifier.heightIn(min = 34.dp).clip(shape)
+        Modifier.heightIn(min = 40.dp).clip(shape)
             .background(if (selected) c.chipBlue else c.card)
             .border(1.dp, if (selected) c.accent else c.line, shape)
             .selectable(selected, role = Role.RadioButton, onClick = onClick)
@@ -509,8 +572,8 @@ private fun FocusTimerConfirmDialog(model: CheckinViewModel, timer: FocusTimerVi
                 enabled = valid,
                 onClick = {
                     parsed?.let { mins ->
-                        timer.confirmCommit(mins) { startDate, subject, addedHours, committedMins ->
-                            model.recordTimerHours(startDate, subject, addedHours, committedMins)
+                        timer.confirmCommitAsync(mins) { startDate, subject, addedHours, committedMins, onResult ->
+                            model.recordTimerHoursAsync(startDate, subject, addedHours, committedMins, onResult)
                         }
                     }
                 },
@@ -546,7 +609,7 @@ private fun TodayHeroCard(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(phaseName, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                Text(if (met) "连续 $streak 天 · 已达标" else "连续 $streak 天", color = Color.White, fontSize = 12.sp)
+                Text(if (met) "连续 $streak 天 · 今日保底已达标 ✓" else "连续 $streak 天", color = Color.White, fontSize = 12.sp)
             }
             if (openStudyPlan != null) {
                 WebButton("调整计划", openStudyPlan, Modifier.heightIn(min = 48.dp))
@@ -688,14 +751,41 @@ internal fun WeekScreen(model: CheckinViewModel) {
         AutoSaveField(model, DraftField.WeekReview(week), "本周回顾与下周调整", record.optString("review"), enabled, singleLine = false, showLabel = false,
             placeholder = "本周完成度如何？没完成的原因？下周怎么调整？")
     }
-    // Web .rep: the report is derived from the records already exposed by the ViewModel.
+    WeekAutoReportSection(model, week, record, stats)
+    if (confirmCopyGoals) {
+        ConfirmDialog("复制上周目标？", "将用上周目标覆盖本周的 3 条目标，并重置完成状态。",
+            { confirmCopyGoals = false }) { model.copyPreviousWeekGoals(week) }
+    }
+    deleteFlexTarget?.let { (index, name) ->
+        ConfirmDialog("删除这条弹性任务？", "将从本周记录中删除「$name」。",
+            { deleteFlexTarget = null }) {
+            model.editWeek(week) { w ->
+                val ex = w.arr("ex")
+                if (index in 0 until ex.length() && ex.optJSONObject(index)?.optString("n") == name) {
+                    ex.remove(index)
+                }
+            }
+        }
+    }
+}
+
+/** Isolated composable so typing in Sunday review only recomposes this card when blankness flips. */
+@Composable
+private fun WeekAutoReportSection(
+    model: CheckinViewModel,
+    week: String,
+    record: JSONObject,
+    stats: WeekStats,
+) {
     Section("自动周报") {
         val context = LocalContext.current
-        val completed = (0..2).count { record.arr("md").optBoolean(it) }
-        val reviewText = model.draftValue(DraftField.WeekReview(week), record.optString("review"))
+        val completed = remember(record) { (0..2).count { record.arr("md").optBoolean(it) } }
+        val hasReview by remember(model, week, record) {
+            derivedStateOf { model.draftValue(DraftField.WeekReview(week), record.optString("review")).isNotBlank() }
+        }
         val weekEnd = minOf(StudyPlan.addDays(week, 6), model.today)
         val isHistoricalWeek = weekEnd < model.today
-        val report = remember(model.plan, model.state, model.today, week, stats, completed, reviewText) {
+        val report = remember(model.plan, model.state, model.today, week, stats, completed, hasReview) {
             val chapters = model.plan.subjects.mapNotNull { subject ->
                 val count = if (!isHistoricalWeek) {
                     model.plan.chapterDone(subject, model.state)
@@ -723,7 +813,7 @@ internal fun WeekScreen(model: CheckinViewModel) {
             val streakLabel = if (isHistoricalWeek) "当时连续打卡 $weekStreak 天" else "连续打卡 $weekStreak 天"
             "【考研周报 ${shortDate(week)}~${shortDate(StudyPlan.addDays(week, 6))}】\n" +
                 "打卡 ${stats.days}/${stats.elapsed} 天｜时长 ${hours(stats.hours)}h（目标 ${hours(stats.target)}h，$goalStatus）\n" +
-                "周目标完成 $completed/3｜周日复盘：${if (reviewText.isBlank()) "未填" else "已填"}\n" +
+                "周目标完成 $completed/3｜周日复盘：${if (hasReview) "已填" else "未填"}\n" +
                 "$chapterPrefix：${chapters.ifEmpty { listOf("暂无进度") }.joinToString("、")}\n$streakLabel。"
         }
         Text(report, Modifier.fillMaxWidth().background(webColors.bg, RoundedCornerShape(10.dp)).padding(11.dp),
@@ -737,20 +827,5 @@ internal fun WeekScreen(model: CheckinViewModel) {
             }.isSuccess
             model.notify(if (copied) "周报已复制" else "复制失败")
         })
-    }
-    if (confirmCopyGoals) {
-        ConfirmDialog("复制上周目标？", "将用上周目标覆盖本周的 3 条目标，并重置完成状态。",
-            { confirmCopyGoals = false }) { model.copyPreviousWeekGoals(week) }
-    }
-    deleteFlexTarget?.let { (index, name) ->
-        ConfirmDialog("删除这条弹性任务？", "将从本周记录中删除「$name」。",
-            { deleteFlexTarget = null }) {
-            model.editWeek(week) { w ->
-                val ex = w.arr("ex")
-                if (index in 0 until ex.length() && ex.optJSONObject(index)?.optString("n") == name) {
-                    ex.remove(index)
-                }
-            }
-        }
     }
 }

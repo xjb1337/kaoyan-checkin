@@ -35,4 +35,12 @@ class WidgetPresentationTest {
         assertEquals("距开营 3 天", widgetEmptyLabel(snapshot.copy(beforePlan = true, daysToStart = 3)))
         assertEquals("查看今日 ›", widgetEmptyLabel(snapshot))
     }
+
+    @Test fun quickActionBarAppearsOnlyOnExpandedWidgets() {
+        assertFalse(widgetShowsQuickBar(300, 130))
+        assertFalse(widgetShowsQuickBar(340, 180))
+        assertFalse(widgetShowsQuickBar(180, 220))
+        assertTrue(widgetShowsQuickBar(300, 200))
+        assertTrue(widgetShowsQuickBar(340, 240))
+    }
 }

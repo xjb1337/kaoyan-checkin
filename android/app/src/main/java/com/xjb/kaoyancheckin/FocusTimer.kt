@@ -25,6 +25,7 @@ internal data class FocusTimerState(
     val accumulatedMillis: Long = 0L,
     val runningSinceElapsed: Long? = null,
     val runningSinceWall: Long? = null,
+    val hasClockAnomaly: Boolean = false,
 ) {
     val isRunning: Boolean get() = active && runningSinceElapsed != null
 
@@ -105,7 +106,7 @@ internal fun evaluateTimerStop(state: FocusTimerState, nowElapsed: Long, nowWall
     if (!state.active) return TimerStopOutcome.TooShort
     val (elapsed, anomaly) = state.computeElapsed(nowElapsed, nowWall)
     val rawMinutes = (elapsed / 60_000L).toInt().coerceAtLeast(0)
-    if (anomaly) {
+    if (anomaly || state.hasClockAnomaly) {
         val suggested = if (state.mode == TimerMode.COUNTDOWN) {
             state.targetMinutes.coerceIn(1, 240)
         } else {
@@ -168,7 +169,15 @@ internal class FocusTimerRepository(context: Context) {
             accumulatedMillis = preferences.getLong(KEY_ACCUMULATED, 0L).coerceAtLeast(0L),
             runningSinceElapsed = runningElapsed,
             runningSinceWall = runningWall,
+            hasClockAnomaly = preferences.getBoolean(KEY_HAS_CLOCK_ANOMALY, false),
         )
+    }
+
+    fun nextSessionId(nowWall: Long): Long {
+        val last = preferences.getLong(KEY_LAST_SESSION_ID, 0L)
+        val next = maxOf(last + 1L, nowWall.coerceAtLeast(1L))
+        preferences.edit().putLong(KEY_LAST_SESSION_ID, next).apply()
+        return next
     }
 
     fun save(state: FocusTimerState) {
@@ -180,6 +189,7 @@ internal class FocusTimerRepository(context: Context) {
             putString(KEY_MODE, state.mode.name)
             putInt(KEY_TARGET_MINUTES, state.targetMinutes)
             putLong(KEY_ACCUMULATED, state.accumulatedMillis)
+            putBoolean(KEY_HAS_CLOCK_ANOMALY, state.hasClockAnomaly)
             if (state.runningSinceElapsed != null) putLong(KEY_RUNNING_ELAPSED, state.runningSinceElapsed) else remove(KEY_RUNNING_ELAPSED)
             if (state.runningSinceWall != null) putLong(KEY_RUNNING_WALL, state.runningSinceWall) else remove(KEY_RUNNING_WALL)
         }.apply()
@@ -189,6 +199,7 @@ internal class FocusTimerRepository(context: Context) {
         internal const val PREFERENCES = "focus_timer_prefs"
         private const val KEY_ACTIVE = "active"
         private const val KEY_SESSION_ID = "session_id"
+        private const val KEY_LAST_SESSION_ID = "last_session_id"
         private const val KEY_SUBJECT = "subject"
         private const val KEY_START_DATE = "start_date"
         private const val KEY_MODE = "mode"
@@ -196,6 +207,7 @@ internal class FocusTimerRepository(context: Context) {
         private const val KEY_ACCUMULATED = "accumulated"
         private const val KEY_RUNNING_ELAPSED = "running_elapsed"
         private const val KEY_RUNNING_WALL = "running_wall"
+        private const val KEY_HAS_CLOCK_ANOMALY = "has_clock_anomaly"
     }
 }
 
@@ -232,7 +244,7 @@ internal class FocusTimerViewModel(
         if (state.active) return
         val nowElapsed = elapsedClock()
         val nowWall = wallClock()
-        val sessionId = nowWall
+        val sessionId = repository.nextSessionId(nowWall)
         val updated = state.copy(
             active = true,
             sessionId = sessionId,
@@ -241,6 +253,7 @@ internal class FocusTimerViewModel(
             accumulatedMillis = 0L,
             runningSinceElapsed = nowElapsed,
             runningSinceWall = nowWall,
+            hasClockAnomaly = false,
         )
         repository.save(updated)
         state = updated
@@ -258,11 +271,12 @@ internal class FocusTimerViewModel(
 
     fun pause() {
         if (!state.isRunning) return
-        val (elapsed, _) = state.computeElapsed(elapsedClock(), wallClock())
+        val (elapsed, anomaly) = state.computeElapsed(elapsedClock(), wallClock())
         val updated = state.copy(
             accumulatedMillis = elapsed,
             runningSinceElapsed = null,
             runningSinceWall = null,
+            hasClockAnomaly = state.hasClockAnomaly || anomaly,
         )
         repository.save(updated)
         state = updated
@@ -295,6 +309,7 @@ internal class FocusTimerViewModel(
             accumulatedMillis = 0L,
             runningSinceElapsed = null,
             runningSinceWall = null,
+            hasClockAnomaly = false,
         )
         repository.save(updated)
         state = updated
@@ -334,6 +349,44 @@ internal class FocusTimerViewModel(
         val safeMinutes = minutes.coerceIn(1, 24 * 60)
         if (onCommit(pending.startDate, pending.subject, millisToHours(safeMinutes * 60_000L), safeMinutes)) {
             discard()
+        }
+    }
+
+    fun finishAsync(
+        onCommit: (date: String, subject: String, hours: Double, minutes: Int, onResult: (Boolean) -> Unit) -> Unit,
+        onTooShort: () -> Unit,
+    ) {
+        if (!state.active) return
+        val nowElapsed = elapsedClock()
+        val nowWall = wallClock()
+        when (val outcome = evaluateTimerStop(state, nowElapsed, nowWall)) {
+            TimerStopOutcome.TooShort -> {
+                discard()
+                onTooShort()
+            }
+            is TimerStopOutcome.AutoCommit -> {
+                if (state.isRunning) pause() else cancelCountdown(getApplication())
+                val sid = state.sessionId
+                onCommit(outcome.startDate, outcome.subject, outcome.hours, outcome.minutes) { ok ->
+                    if (ok && state.active && state.sessionId == sid) discard()
+                }
+            }
+            is TimerStopOutcome.NeedsConfirm -> {
+                if (state.isRunning) pause() else cancelCountdown(getApplication())
+                pendingConfirm = outcome
+            }
+        }
+    }
+
+    fun confirmCommitAsync(
+        minutes: Int,
+        onCommit: (date: String, subject: String, hours: Double, minutes: Int, onResult: (Boolean) -> Unit) -> Unit,
+    ) {
+        val pending = pendingConfirm ?: return
+        val safeMinutes = minutes.coerceIn(1, 24 * 60)
+        val sid = state.sessionId
+        onCommit(pending.startDate, pending.subject, millisToHours(safeMinutes * 60_000L), safeMinutes) { ok ->
+            if (ok && state.active && state.sessionId == sid) discard()
         }
     }
 

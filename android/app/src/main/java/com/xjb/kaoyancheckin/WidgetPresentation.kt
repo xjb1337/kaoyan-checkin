@@ -10,6 +10,8 @@ internal fun widgetLayout(width: Int, height: Int, @Suppress("UNUSED_PARAMETER")
     return WidgetLayout(compact, width >= 200, columns, rows)
 }
 
+internal fun widgetShowsQuickBar(width: Int, height: Int): Boolean = width >= 220 && height >= 200
+
 internal data class WidgetStatus(val summary: String, val progress: Float)
 
 internal fun widgetStatus(snapshot: WidgetSnapshot?): WidgetStatus {
